@@ -2,6 +2,7 @@ package com.skyble.tube;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -640,9 +641,26 @@ public class MainActivity extends Activity {
         box.setBackground(bg);
         box.setPadding(dp(20), dp(18), dp(20), dp(14));
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
         TextView title = text("Skyble Tube", 23, 0xFFFFFFFF, true);
         title.setLetterSpacing(0.01f);
-        box.addView(title);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titleRow.addView(title);
+
+        TextView about = text("সম্পর্কে", 12, 0xFFFFFFFF, true);
+        about.setGravity(Gravity.CENTER);
+        about.setBackground(pill(0x33FFFFFF, 0));
+        about.setPadding(dp(12), dp(6), dp(12), dp(6));
+        about.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showAbout(); }
+        });
+        titleRow.addView(about);
+        box.addView(titleRow);
 
         TextView sub = text("ইউটিউব ভিডিও ডাউনলোডার", 12, 0xFFF3C6CC, false);
         LinearLayout.LayoutParams subLp = wrap();
@@ -1263,6 +1281,112 @@ public class MainActivity extends Activity {
         g.setCornerRadius(dp(20));
         if (stroke != 0) g.setStroke(dp(1), stroke);
         return g;
+    }
+
+    // ---------------------------------------------------------------- about
+
+    private void showAbout() {
+        final String version = Updater.currentVersion(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(10), dp(22), dp(4));
+
+        box.addView(text("Skyble Tube", 20, INK, true));
+
+        TextView ver = text("ভার্সন " + version, 13, MUTED, false);
+        LinearLayout.LayoutParams vlp = wrap();
+        vlp.topMargin = dp(2);
+        ver.setLayoutParams(vlp);
+        box.addView(ver);
+
+        TextView what = text("ইউটিউব ভিডিও ডাউনলোডার। ফাইল Downloads ফোল্ডারে জমা হয়।",
+                13, MUTED, false);
+        LinearLayout.LayoutParams wlp = wrap();
+        wlp.topMargin = dp(10);
+        what.setLayoutParams(wlp);
+        box.addView(what);
+
+        box.addView(linkRow("ওয়েবসাইট", "skyble.pages.dev", Updater.SITE));
+        box.addView(linkRow("ইমেইল", Updater.MAIL, "mailto:" + Updater.MAIL));
+        box.addView(linkRow("GitHub", "github.com/skyble-software", Updater.ORG));
+
+        final TextView status = text("", 13, MUTED, false);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(14);
+        status.setLayoutParams(slp);
+        status.setVisibility(View.GONE);
+        box.addView(status);
+
+        final TextView check = chip("আপডেট চেক", 0xFFF1F3F9, INK);
+        LinearLayout.LayoutParams clp = wrap();
+        clp.topMargin = dp(12);
+        check.setLayoutParams(clp);
+        check.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                check.setEnabled(false);
+                check.setText("খোঁজা হচ্ছে…");
+                status.setVisibility(View.VISIBLE);
+                status.setTextColor(MUTED);
+                status.setText("GitHub-এ নতুন রিলিজ খোঁজা হচ্ছে…");
+                Updater.check(MainActivity.this, version, new Updater.Result() {
+                    @Override
+                    public void done(final String latest, final String apkUrl, boolean failed) {
+                        check.setEnabled(true);
+                        check.setText("আবার চেক");
+                        if (failed) {
+                            status.setTextColor(BAD);
+                            status.setText("আপডেট চেক করা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।");
+                        } else if (latest == null) {
+                            status.setTextColor(GOOD);
+                            status.setText("সর্বশেষ ভার্সন ইনস্টল আছে।");
+                        } else {
+                            status.setTextColor(INK);
+                            status.setText("নতুন ভার্সন " + latest + " এসেছে।");
+                            TextView get = chip("ডাউনলোড", BRAND, 0xFFFFFFFF);
+                            get.setOnClickListener(new View.OnClickListener() {
+                                @Override
+                                public void onClick(View v) {
+                                    Updater.open(MainActivity.this,
+                                            apkUrl == null ? Updater.RELEASES : apkUrl);
+                                }
+                            });
+                            LinearLayout.LayoutParams glp = wrap();
+                            glp.topMargin = dp(10);
+                            get.setLayoutParams(glp);
+                            ((LinearLayout) status.getParent()).addView(get);
+                        }
+                    }
+                });
+            }
+        });
+        box.addView(check);
+
+        new AlertDialog.Builder(this)
+                .setView(box)
+                .setPositiveButton("বন্ধ", null)
+                .show();
+    }
+
+    private View linkRow(String label, String value, final String url) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(10), 0, 0);
+
+        TextView l = text(label, 13, MUTED, false);
+        l.setLayoutParams(new LinearLayout.LayoutParams(dp(76),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.addView(l);
+
+        TextView v = text(value, 13, BRAND, true);
+        v.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) { Updater.open(MainActivity.this, url); }
+        });
+        row.addView(v, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
     }
 
     private void toast(String text) {

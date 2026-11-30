@@ -21,7 +21,7 @@ if [ ! -f "$AJ" ] || [ ! -f "$R8" ]; then
 fi
 
 OUT="$PWD/build"
-NAME="SkybleTube-1.2.apk"
+NAME="SkybleTube-1.3.apk"
 
 LIBS="$PWD/libs"
 # NewPipeExtractor and what it needs at runtime

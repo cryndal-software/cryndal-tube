@@ -6,9 +6,11 @@ sdk/
 *.apk
 *.idsig
 *.apk.idsig
-*.jks
-keystore.jks
 .DS_Store
 *.iml
 .idea/
 .vscode/
+# Key material — never commit
+*.jks
+*.properties
+lineage.bin
