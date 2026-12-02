@@ -7,7 +7,7 @@ The app is published by Skyble Software. Website: https://skyble.pages.dev. Cont
 ## Features
 
 - Launcher app with its own UI
-- Launcher icon added in version 1.3: the Skyble brand "S" mark, with a red accent (#F0564A) on ink (#0B1020)
+- Launcher icon: red play mark with a download arrow on ink (#0B1020), unchanged from 1.2
 - Download, Pending and Done sections with progress bars
 - Paste a link or share one from another app
 - Two download paths: DownloadManager for single progressive files, and a chunked downloader (4 MB byte ranges, link refreshed when refused) that joins separate picture and audio tracks with MediaMuxer into one MP4
