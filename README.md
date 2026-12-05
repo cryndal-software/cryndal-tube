@@ -1,8 +1,8 @@
-# Skyble Tube
+# Cryndal Tube
 
-Skyble Tube downloads YouTube videos on Android. It is a standalone launcher app with its own icon and interface, not a plugin library. Files are saved to the public Downloads folder and are not reported to Skyble Browser.
+Cryndal Tube downloads YouTube videos on Android. It is a standalone launcher app with its own icon and interface, not a plugin library. Files are saved to the public Downloads folder and are not reported to Skyble Browser.
 
-The app is published by Skyble Software. Website: https://skyble.pages.dev. Contact: skyblesoftware@gmail.com. Organization: https://github.com/skyble-software.
+The app is published by Skyble Software. Website: https://cryndal.pages.dev. Contact: contact.cryndal@gmail.com. Organization: https://github.com/cryndal-software.
 
 ## Features
 
@@ -17,7 +17,7 @@ The app is published by Skyble Software. Website: https://skyble.pages.dev. Cont
 
 ## Install
 
-Download the APK from the [latest release](https://github.com/skyble-software/skyble-tube/releases/latest) and install it. Android 5.0 or newer (API 21+).
+Download the APK from the [latest release](https://github.com/cryndal-software/cryndal-tube/releases/latest) and install it. Android 5.0 or newer (API 21+).
 
 ## Build
 
@@ -54,4 +54,4 @@ The old action name `com.skyble.tube.plugin.DOWNLOAD` is still accepted for comp
 
 ## License
 
-Licensed GPL-3.0-or-later, because it bundles NewPipeExtractor 0.24.6 (GPL-3.0-or-later, Copyright (C) 2015 Christian Schabesberger and the NewPipe e.V. contributors). Bundled unmodified: jsoup (MIT), Rhino (MPL-2.0), JSR-305 (Apache-2.0), nanojson (Apache-2.0, TeamNewPipe fork) and desugar_jdk_libs 2.0.4 (GPL-2.0 with Classpath Exception). Copyright line: "Skyble Tube / Copyright (c) 2026 Mamun". License text is in `LICENSE`.
+Licensed GPL-3.0-or-later, because it bundles NewPipeExtractor 0.24.6 (GPL-3.0-or-later, Copyright (C) 2015 Christian Schabesberger and the NewPipe e.V. contributors). Bundled unmodified: jsoup (MIT), Rhino (MPL-2.0), JSR-305 (Apache-2.0), nanojson (Apache-2.0, TeamNewPipe fork) and desugar_jdk_libs 2.0.4 (GPL-2.0 with Classpath Exception). Copyright line: "cryndal Tube / Copyright (c) 2026 Mamun". License text is in `LICENSE`.
