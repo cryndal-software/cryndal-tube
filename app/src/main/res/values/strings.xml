@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Skyble Tube</string>
+    <string name="app_subtitle">ইউটিউব ভিডিও ডাউনলোডার</string>
+    <string name="about_label">সম্পর্কে</string>
+    <string name="tab_download">ডাউনলোড</string>
+    <string name="tab_running">চলছে</string>
+    <string name="tab_done">সম্পন্ন</string>
+    <string name="section_youtube_link">ইউটিউব লিংক</string>
+    <string name="link_hint">youtube.com/watch?v=…  অথবা youtu.be/…</string>
+    <string name="action_paste">পেস্ট</string>
+    <string name="action_search">খুঁজুন</string>
+    <string name="action_search_again">আবার খোঁজো</string>
+    <string name="searching_status">ভিডিও খোঁজা হচ্ছে…</string>
+    <string name="loading_info">ইউটিউব থেকে তথ্য আনা হচ্ছে…</string>
+    <string name="empty_search_title">লিংক দিয়ে খুঁজলে এখানে কোয়ালিটি দেখাবে</string>
+    <string name="empty_search_sub">৩৬০p থেকে ১০৮০p পর্যন্ত, সাইজসহ</string>
+    <string name="section_quality">কোয়ালিটি</string>
+    <string name="action_download">নামাও</string>
+    <string name="label_muxed_track">ছবি + অডিও</string>
+    <string name="label_single_file">এক ফাইল</string>
+    <string name="empty_running_title">এখন কিছু নামছে না</string>
+    <string name="empty_running_sub_has_done">নামানো ফাইল সম্পন্ন ট্যাবে আছে</string>
+    <string name="empty_running_sub_none">ডাউনলোড ট্যাবে লিংক দিয়ে শুরু করো</string>
+    <string name="section_failed">শেষ হয়নি</string>
+    <string name="action_cancel">বাতিল</string>
+    <string name="action_discard">বাদ দাও</string>
+    <string name="action_retry">আবার চেষ্টা</string>
+    <string name="empty_done_title">এখনো কিছু নামানো হয়নি</string>
+    <string name="empty_done_sub">নামানো ভিডিও এখানে জমা থাকবে</string>
+    <string name="action_clear_list">তালিকা মুছুন</string>
+    <string name="action_open">খোলো</string>
+    <string name="action_remove_from_list">তালিকা থেকে সরাও</string>
+    <string name="about_description">ইউটিউব ভিডিও ডাউনলোডার। ফাইল Downloads ফোল্ডারে জমা হয়।</string>
+    <string name="about_website">ওয়েবসাইট</string>
+    <string name="about_email">ইমেইল</string>
+    <string name="about_github">GitHub</string>
+    <string name="about_check_update">আপডেট চেক</string>
+    <string name="about_checking">খোঁজা হচ্ছে…</string>
+    <string name="about_check_again">আবার চেক</string>
+    <string name="about_searching_github">GitHub-এ নতুন রিলিজ খোঁজা হচ্ছে…</string>
+    <string name="about_update_failed">আপডেট চেক করা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।</string>
+    <string name="about_up_to_date">সর্বশেষ ভার্সন ইনস্টল আছে।</string>
+    <string name="about_download_update">ডাউনলোড</string>
+    <string name="action_close">বন্ধ</string>
+</resources>

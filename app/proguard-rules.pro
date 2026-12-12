@@ -1,0 +1,4 @@
+-keep class org.schabi.newpipe.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keep class org.jsoup.** { *; }
+-keep class com.grack.nanojson.** { *; }

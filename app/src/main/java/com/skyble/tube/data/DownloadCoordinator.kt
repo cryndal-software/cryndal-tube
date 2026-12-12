@@ -1,0 +1,365 @@
+package com.skyble.tube.data
+
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.StrictMode
+import android.provider.MediaStore
+import com.skyble.tube.model.DownloadJob
+import com.skyble.tube.model.MediaSource
+import com.skyble.tube.model.ResolutionResult
+import com.skyble.tube.model.StreamOption
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Shared application-scoped download coordinator used by both MainViewModel and SharePopupActivity.
+ */
+object DownloadCoordinator {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var store: JobStore? = null
+
+    private val tasks = ConcurrentHashMap<String, MuxerEngine.Task>()
+    private val lastSave = ConcurrentHashMap<String, Long>()
+
+    private val _activeJobs = MutableStateFlow<List<DownloadJob>>(emptyList())
+    val activeJobs: StateFlow<List<DownloadJob>> = _activeJobs.asStateFlow()
+
+    private val _failedJobs = MutableStateFlow<List<DownloadJob>>(emptyList())
+    val failedJobs: StateFlow<List<DownloadJob>> = _failedJobs.asStateFlow()
+
+    private val _doneJobs = MutableStateFlow<List<DownloadJob>>(emptyList())
+    val doneJobs: StateFlow<List<DownloadJob>> = _doneJobs.asStateFlow()
+
+    private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val toasts: SharedFlow<String> = _toasts.asSharedFlow()
+
+    @Synchronized
+    fun init(context: Context): JobStore {
+        val existing = store
+        if (existing != null) return existing
+        val created = JobStore(context.applicationContext)
+        store = created
+        reconcile(created)
+        refreshLists()
+        return created
+    }
+
+    private fun ensureStore(context: Context): JobStore = init(context)
+
+    fun refreshLists() {
+        val s = store ?: return
+        _activeJobs.value = s.byState(DownloadJob.STATE_QUEUED, DownloadJob.STATE_RUNNING)
+        _failedJobs.value = s.byState(DownloadJob.STATE_FAILED)
+        _doneJobs.value = s.byState(DownloadJob.STATE_DONE)
+    }
+
+    fun startDownload(
+        context: Context,
+        option: StreamOption,
+        title: String,
+        videoId: String,
+        thumbnailUrl: String = "",
+        sourceLabel: String = "YouTube"
+    ): DownloadJob {
+        val s = ensureStore(context)
+        val base = JobStore.cleanName(title)
+        val ext = option.extension.ifEmpty { if (option.isAudioOnly) "m4a" else "mp4" }
+        val fileName = "$base.$ext"
+        val mime = when (ext) {
+            "m4a" -> "audio/mp4"
+            "webm" -> "video/webm"
+            else -> "video/mp4"
+        }
+
+        val created = s.add(
+            DownloadJob(
+                title = title.ifBlank { fileName },
+                quality = option.quality,
+                name = fileName,
+                state = DownloadJob.STATE_QUEUED,
+                videoId = videoId,
+                videoUrl = option.url,
+                audioUrl = option.audioUrl,
+                total = parseSize(option.sizeText),
+                created = System.currentTimeMillis(),
+                message = "শুরু হচ্ছে",
+                thumbnailUrl = thumbnailUrl,
+                isAudio = option.isAudioOnly,
+                mimeType = mime,
+                threadCount = 4,
+                sourceLabel = sourceLabel,
+                needsAudioExtraction = option.needsAudioExtraction,
+                targetAudioBitrate = option.targetAudioBitrate,
+                isWebM = option.isWebM
+            )
+        )
+        runMuxerJob(context.applicationContext, created)
+        refreshLists()
+        return created
+    }
+
+    private fun runMuxerJob(appCtx: Context, initialJob: DownloadJob) {
+        val s = ensureStore(appCtx)
+        val running = initialJob.copy(
+            state = DownloadJob.STATE_RUNNING,
+            message = "শুরু হয়েছে"
+        )
+        s.save(running)
+        refreshLists()
+
+        val task = MuxerEngine.start(
+            ctx = appCtx,
+            videoId = running.videoId,
+            quality = running.quality,
+            videoUrl = running.videoUrl,
+            audioUrl = running.audioUrl,
+            name = running.name,
+            total = running.total,
+            isAudioOnly = running.isAudio,
+            needsAudioExtraction = running.needsAudioExtraction,
+            targetAudioBitrate = running.targetAudioBitrate,
+            isWebM = running.isWebM,
+            listener = object : MuxerEngine.Listener {
+                override fun progress(
+                    done: Long,
+                    total: Long,
+                    stage: String,
+                    speedText: String,
+                    threads: Int
+                ) {
+                    val live = s.byId(running.id) ?: return
+                    if (live.state == DownloadJob.STATE_CANCELLED) return
+                    val updated = live.copy(
+                        done = done,
+                        total = if (total > 0) total else live.total,
+                        message = stage,
+                        speedText = speedText,
+                        threadCount = threads,
+                        state = DownloadJob.STATE_RUNNING
+                    )
+                    persistThrottled(s, updated)
+                    refreshLists()
+                }
+
+                override fun done(uri: String, name: String, bytes: Long) {
+                    val live = s.byId(running.id)
+                    tasks.remove(running.id)
+                    if (live == null || live.state == DownloadJob.STATE_CANCELLED) return
+                    val updated = live.copy(
+                        state = DownloadJob.STATE_DONE,
+                        uri = uri,
+                        name = name.ifEmpty { live.name },
+                        done = bytes,
+                        total = bytes,
+                        finished = System.currentTimeMillis(),
+                        message = "",
+                        speedText = ""
+                    )
+                    s.save(updated, persistToDisk = true)
+                    refreshLists()
+                    _toasts.tryEmit("ডাউনলোড সম্পন্ন · Downloads")
+                }
+
+                override fun fail(message: String) {
+                    val live = s.byId(running.id)
+                    tasks.remove(running.id)
+                    if (live == null || live.state == DownloadJob.STATE_CANCELLED) return
+                    val updated = live.copy(
+                        state = DownloadJob.STATE_FAILED,
+                        message = message.ifEmpty { "ব্যর্থ" },
+                        speedText = ""
+                    )
+                    s.save(updated, persistToDisk = true)
+                    refreshLists()
+                }
+            }
+        )
+        tasks[running.id] = task
+    }
+
+    fun recordSavedStatus(context: Context, name: String, uri: Uri, bytes: Long, isVideo: Boolean) {
+        val s = ensureStore(context)
+        s.add(
+            DownloadJob(
+                title = name,
+                quality = if (isVideo) "WhatsApp Story" else "Story Image",
+                name = name,
+                state = DownloadJob.STATE_DONE,
+                uri = uri.toString(),
+                done = bytes,
+                total = bytes,
+                created = System.currentTimeMillis(),
+                finished = System.currentTimeMillis(),
+                isAudio = false,
+                mimeType = if (isVideo) "video/mp4" else "image/jpeg",
+                sourceLabel = MediaSource.WHATSAPP.displayName
+            )
+        )
+        refreshLists()
+        _toasts.tryEmit("স্টোরি সেভ হয়েছে · Downloads")
+    }
+
+    fun cancelJob(context: Context, job: DownloadJob) {
+        val s = ensureStore(context)
+        s.save(job.copy(state = DownloadJob.STATE_CANCELLED, message = "বাতিল", speedText = ""))
+        tasks.remove(job.id)?.cancelled = true
+        refreshLists()
+    }
+
+    fun removeJob(context: Context, job: DownloadJob) {
+        ensureStore(context).remove(job.id)
+        refreshLists()
+    }
+
+    fun clearDone(context: Context) {
+        ensureStore(context).clearDone()
+        refreshLists()
+    }
+
+    fun retryJob(context: Context, job: DownloadJob, onUnavailable: () -> Unit) {
+        val id = job.videoId
+        if (id.length != 11) {
+            _toasts.tryEmit("লিংকটা আর নেই, আবার লিংক দাও")
+            return
+        }
+        _toasts.tryEmit("লিংক আবার খোঁজা হচ্ছে…")
+        scope.launch {
+            val res: ResolutionResult? = withContext(Dispatchers.IO) {
+                var r: ResolutionResult? = try { NpeResolver.resolve(id) } catch (_: Throwable) { null }
+                if (r == null || r.options.isEmpty()) {
+                    r = try { TubeResolver.resolve(id) } catch (_: Throwable) { null }
+                }
+                r
+            }
+            val options = res?.options ?: emptyList()
+            if (options.isEmpty()) {
+                onUnavailable()
+                return@launch
+            }
+            val pick = options.firstOrNull { it.quality == job.quality && it.isAudioOnly == job.isAudio }
+                ?: options.firstOrNull { it.isAudioOnly == job.isAudio }
+                ?: options.first()
+            ensureStore(context).remove(job.id)
+            startDownload(
+                context = context,
+                option = pick,
+                title = job.title,
+                videoId = id,
+                thumbnailUrl = job.thumbnailUrl,
+                sourceLabel = job.sourceLabel.ifEmpty { "YouTube" }
+            )
+        }
+    }
+
+    fun resolvePlayableUri(context: Context, job: DownloadJob): Uri? {
+        namedUri(context, job.name)?.let { return it }
+        if (job.uri.isNotEmpty()) {
+            try {
+                return Uri.parse(job.uri)
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    fun openExternal(context: Context, job: DownloadJob) {
+        val uri = resolvePlayableUri(context, job)
+        if (uri == null) {
+            _toasts.tryEmit("ফাইলটা Downloads ফোল্ডারে আছে")
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, job.mimeType.ifEmpty { if (job.isAudio) "audio/*" else "video/mp4" })
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        if (uri.scheme == "file") {
+            try {
+                StrictMode.setVmPolicy(StrictMode.VmPolicy.Builder().build())
+            } catch (_: Throwable) {
+            }
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            _toasts.tryEmit("চালানোর জন্য কোনো অ্যাপ নেই")
+        }
+    }
+
+    private fun namedUri(context: Context, name: String): Uri? {
+        if (Build.VERSION.SDK_INT < 29 || name.isEmpty()) return null
+        var c: android.database.Cursor? = null
+        return try {
+            c = context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME}=?",
+                arrayOf(name),
+                "${MediaStore.Downloads.DATE_ADDED} DESC"
+            )
+            if (c != null && c.moveToFirst()) {
+                ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0))
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { c?.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun reconcile(s: JobStore) {
+        for (job in s.byState(DownloadJob.STATE_QUEUED, DownloadJob.STATE_RUNNING)) {
+            if (job.state == DownloadJob.STATE_RUNNING || job.state == DownloadJob.STATE_QUEUED) {
+                if (!tasks.containsKey(job.id)) {
+                    s.save(job.copy(state = DownloadJob.STATE_FAILED, message = "অ্যাপ বন্ধ হয়ে গিয়েছিল"))
+                }
+            }
+        }
+    }
+
+    private fun persistThrottled(s: JobStore, job: DownloadJob) {
+        val now = System.currentTimeMillis()
+        val last = lastSave[job.id]
+        if (last != null && now - last < 1500L) {
+            s.save(job, persistToDisk = false)
+            return
+        }
+        lastSave[job.id] = now
+        s.save(job, persistToDisk = true)
+    }
+
+    private fun parseSize(text: String?): Long {
+        if (text.isNullOrBlank()) return 0L
+        return try {
+            var s = text.trim().uppercase(Locale.US)
+            var mul = 1.0
+            when {
+                s.endsWith("KB") -> { mul = 1024.0; s = s.dropLast(2) }
+                s.endsWith("MB") -> { mul = 1048576.0; s = s.dropLast(2) }
+                s.endsWith("GB") -> { mul = 1073741824.0; s = s.dropLast(2) }
+                s.endsWith("B") -> { s = s.dropLast(1) }
+            }
+            (s.trim().replace(",", ".").toDouble() * mul).toLong()
+        } catch (_: Exception) {
+            0L
+        }
+    }
+}

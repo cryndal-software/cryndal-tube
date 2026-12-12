@@ -1,57 +1,43 @@
-# Cryndal Tube
+# Skyble Tube (Cryndal Tube)
 
-Cryndal Tube downloads YouTube videos on Android. It is a standalone launcher app with its own icon and interface, not a plugin library. Files are saved to the public Downloads folder and are not reported to Skyble Browser.
+Skyble Tube is a standalone Android YouTube video downloader built with Kotlin, Jetpack Compose, Material 3, and Gradle (Kotlin DSL). Videos are saved directly to the device's public `Downloads` folder.
 
-The app is published by Skyble Software. Website: https://cryndal.pages.dev. Contact: contact.cryndal@gmail.com. Organization: https://github.com/cryndal-software.
+Published by Skyble Software. Website: https://skyble.pages.dev. Contact: skyblesoftware@gmail.com. Organization: https://github.com/skyble-software.
 
 ## Features
 
-- Launcher app with its own UI
-- Launcher icon: red play mark with a download arrow on ink (#0B1020), unchanged from 1.2
-- Download, Pending and Done sections with progress bars
-- Paste a link or share one from another app
-- Two download paths: DownloadManager for single progressive files, and a chunked downloader (4 MB byte ranges, link refreshed when refused) that joins separate picture and audio tracks with MediaMuxer into one MP4
-- Saves to the public Downloads folder
-- About screen with links to the website, email address and GitHub, plus a manual update check that compares the installed version with the latest GitHub release
-- Update checks use the skyble-software organization on GitHub
-
-## Install
-
-Download the APK from the [latest release](https://github.com/cryndal-software/cryndal-tube/releases/latest) and install it. Android 5.0 or newer (API 21+).
+- Standalone launcher app with adaptive launcher icon (`#0B1020` background)
+- Three-tab Jetpack Compose UI: **Download**, **Running**, and **Done** with live progress indicators
+- Paste a YouTube link from the clipboard, share from another app (`ACTION_SEND`), open YouTube URLs (`ACTION_VIEW`), or receive `com.skyble.tube.DOWNLOAD` / `com.skyble.tube.plugin.DOWNLOAD` intents
+- Stream resolution via bundled NewPipeExtractor 0.24.6 with InnerTube, Piped, and Invidious fallbacks
+- Two download paths:
+  - `DownloadManager` for single progressive MP4 streams
+  - Chunked 4 MB byte-range downloader (`MuxerEngine`) with automatic link refresh and `MediaMuxer` video+audio track joining into a single MP4
+- Saves finished videos to the public `Downloads` folder (`MediaStore.Downloads` on Android 10+, public external Downloads on older versions)
+- About dialog with website, email, and GitHub links, plus manual GitHub release update check
 
 ## Build
 
-There is no Gradle and no Android Studio project. The app builds with the plain Android SDK tools.
-
-Requirements:
-
-- JDK 17
-- `aapt`, `zipalign` and `apksigner` on `PATH`
-- `sdk/android.jar` (API 33) and `sdk/r8.jar` in the repository, or in `../skyble-browser/sdk`
+Requires JDK 17+ / 21, Android SDK 36, and Gradle 9.3.1:
 
 ```sh
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk-arm64 PATH=/usr/lib/jvm/java-17-openjdk-arm64/bin:$PATH ./build.sh
+./gradlew :app:assembleDebug
 ```
 
-`build.sh` packages resources, compiles the sources, dexes with R8, aligns, signs and verifies the APK. Output: `SkybleTube-1.3.apk` (versionName 1.3, versionCode 10).
+Debug APK output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-Core library desugaring is required because NewPipeExtractor uses Java 8+ APIs: D8 is given `--desugared-lib`, L8 dexes the j$ runtime from `libs/desugar_jdk_libs-2.0.4.jar`, and the APK ships `classes.dex` plus `classes2.dex`.
+## How Other Apps Call It
 
-Java only. Signing uses `keystore.jks` (alias `bangla`), unchanged from earlier releases.
-
-## How other apps call it
-
-```java
-Intent i = new Intent("com.skyble.tube.DOWNLOAD");
-i.putExtra("url", "https://www.youtube.com/watch?v=...");
-i.setPackage("com.skyble.tube");
-startActivity(i);
+```kotlin
+val intent = Intent("com.skyble.tube.DOWNLOAD").apply {
+    putExtra("url", "https://www.youtube.com/watch?v=...")
+    setPackage(packageName)
+}
+startActivity(intent)
 ```
 
-It also answers `ACTION_SEND` (`text/plain`) for shared links and `ACTION_VIEW` for `youtube.com` and `youtu.be` links.
-
-The old action name `com.skyble.tube.plugin.DOWNLOAD` is still accepted for compatibility, even though the old package `com.skyble.tube.plugin` is gone.
+Also handles `ACTION_SEND` (`text/plain`), `ACTION_VIEW` for `youtube.com` / `youtu.be` / `vnd.youtube` links, and the legacy `com.skyble.tube.plugin.DOWNLOAD` action.
 
 ## License
 
-Licensed GPL-3.0-or-later, because it bundles NewPipeExtractor 0.24.6 (GPL-3.0-or-later, Copyright (C) 2015 Christian Schabesberger and the NewPipe e.V. contributors). Bundled unmodified: jsoup (MIT), Rhino (MPL-2.0), JSR-305 (Apache-2.0), nanojson (Apache-2.0, TeamNewPipe fork) and desugar_jdk_libs 2.0.4 (GPL-2.0 with Classpath Exception). Copyright line: "cryndal Tube / Copyright (c) 2026 Mamun". License text is in `LICENSE`.
+Licensed GPL-3.0-or-later, bundling NewPipeExtractor 0.24.6 (GPL-3.0-or-later), jsoup (MIT), Rhino (MPL-2.0), JSR-305 (Apache-2.0), and nanojson (Apache-2.0, TeamNewPipe fork). See `LICENSE` and `NOTICE`.

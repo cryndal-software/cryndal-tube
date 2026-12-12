@@ -1,0 +1,465 @@
+package com.skyble.tube.data
+
+import com.skyble.tube.model.MediaSource
+import com.skyble.tube.model.ResolutionResult
+import com.skyble.tube.model.SearchVideoItem
+import com.skyble.tube.model.StreamOption
+import org.schabi.newpipe.extractor.MediaFormat
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.downloader.Downloader
+import org.schabi.newpipe.extractor.downloader.Request
+import org.schabi.newpipe.extractor.downloader.Response
+import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
+import org.schabi.newpipe.extractor.stream.Stream
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.VideoStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+
+/**
+ * Resolves YouTube streams (up to 4K video + 320 kbps audio) and performs in-app YouTube search
+ * using the bundled NewPipeExtractor.
+ */
+object NpeResolver {
+
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+    private const val CONNECT_TIMEOUT_MS = 15000
+    private const val READ_TIMEOUT_MS = 15000
+
+    @Volatile
+    var lastTitle: String = ""
+        private set
+
+    @Volatile
+    var lastError: String = ""
+        private set
+
+    @Volatile
+    private var ready: Boolean = false
+
+    private class HttpDownloader : Downloader() {
+        @Throws(IOException::class, ReCaptchaException::class)
+        override fun execute(request: Request): Response {
+            val method = request.httpMethod()
+            if (method != "GET" && method != "HEAD" && method != "POST") {
+                throw UnsupportedOperationException("method not supported: $method")
+            }
+            var cn: HttpURLConnection? = null
+            try {
+                cn = (URL(request.url()).openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", UA)
+                    setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                }
+                val headers = request.headers()
+                if (headers != null) {
+                    for ((key, values) in headers) {
+                        if (!values.isNullOrEmpty()) {
+                            cn.setRequestProperty(key, values[0])
+                        }
+                    }
+                }
+                val data = request.dataToSend()
+                if (data != null && data.isNotEmpty()) {
+                    cn.doOutput = true
+                    cn.outputStream.use { it.write(data) }
+                }
+                val code = cn.responseCode
+                val message = cn.responseMessage
+                if (code == 429) {
+                    throw ReCaptchaException("reCaptcha challenge requested", request.url())
+                }
+                val stream: InputStream? = try {
+                    if (code >= 400) cn.errorStream else cn.inputStream
+                } catch (_: IOException) {
+                    null
+                }
+                val body = if (stream == null) ByteArray(0) else readAll(stream)
+                val responseHeaders = LinkedHashMap<String, List<String>>()
+                for ((k, v) in cn.headerFields) {
+                    if (k != null && v != null) {
+                        responseHeaders[k] = v
+                    }
+                }
+                return Response(
+                    code,
+                    message,
+                    responseHeaders,
+                    String(body, Charsets.UTF_8),
+                    cn.url.toString()
+                )
+            } finally {
+                cn?.disconnect()
+            }
+        }
+
+        private fun readAll(input: InputStream): ByteArray =
+            input.use { stream ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+    }
+
+    @Synchronized
+    private fun ensureReady(): Boolean {
+        if (ready) return true
+        return try {
+            NewPipe.init(HttpDownloader())
+            ready = true
+            lastError = ""
+            true
+        } catch (t: Throwable) {
+            lastError = describe(t)
+            false
+        }
+    }
+
+    fun searchYouTube(query: String): List<SearchVideoItem> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || !ensureReady()) return emptyList()
+        return try {
+            val extractor = ServiceList.YouTube.getSearchExtractor(trimmed)
+            extractor.fetchPage()
+            val items = extractor.initialPage?.items ?: return emptyList()
+            val results = ArrayList<SearchVideoItem>(20)
+            for (item in items) {
+                if (item is StreamInfoItem) {
+                    val url = item.url ?: continue
+                    val id = TubeResolver.videoId(url) ?: continue
+                    val thumb = item.thumbnails.maxByOrNull { it.width }?.url
+                        ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                    results.add(
+                        SearchVideoItem(
+                            videoId = id,
+                            url = url,
+                            title = item.name ?: "",
+                            channelName = item.uploaderName ?: "",
+                            thumbnailUrl = thumb,
+                            durationSeconds = item.duration.coerceAtLeast(0L),
+                            viewCount = item.viewCount.coerceAtLeast(0L)
+                        )
+                    )
+                }
+            }
+            results
+        } catch (t: Throwable) {
+            lastError = describe(t)
+            emptyList()
+        }
+    }
+
+    fun resolve(videoId: String?): ResolutionResult {
+        lastTitle = ""
+        lastError = ""
+        if (videoId == null || videoId.length != 11) {
+            return ResolutionResult("", emptyList(), source = MediaSource.YOUTUBE)
+        }
+        if (!ensureReady()) {
+            return ResolutionResult("", emptyList(), source = MediaSource.YOUTUBE)
+        }
+
+        val rows = ArrayList<StreamOption>()
+        var author = ""
+        var thumb = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        var duration = 0L
+
+        try {
+            val pageUrl = "https://www.youtube.com/watch?v=$videoId"
+            val extractor = ServiceList.YouTube.getStreamExtractor(pageUrl) as YoutubeStreamExtractor
+            extractor.fetchPage()
+            val name = extractor.name
+            if (!name.isNullOrEmpty()) lastTitle = name
+            author = extractor.uploaderName ?: ""
+            thumb = extractor.thumbnails.maxByOrNull { it.width }?.url ?: thumb
+            duration = extractor.length.coerceAtLeast(0L)
+            fillRows(extractor, rows)
+            return ResolutionResult(
+                title = lastTitle,
+                options = sortAndTrim(rows),
+                author = author,
+                thumbnailUrl = thumb,
+                durationSeconds = duration,
+                source = MediaSource.YOUTUBE,
+                videoId = videoId,
+                pageUrl = pageUrl
+            )
+        } catch (t: Throwable) {
+            lastError = describe(t)
+            return ResolutionResult(
+                title = lastTitle,
+                options = emptyList(),
+                author = author,
+                thumbnailUrl = thumb,
+                durationSeconds = duration,
+                source = MediaSource.YOUTUBE,
+                videoId = videoId,
+                pageUrl = "https://www.youtube.com/watch?v=$videoId"
+            )
+        }
+    }
+
+    private fun fillRows(extractor: YoutubeStreamExtractor, out: MutableList<StreamOption>) {
+        // 1. Progressive video + audio in a single MP4 (typically 360p)
+        for (s in safeVideoStreams(extractor, onlyVideoOnly = false)) {
+            val url = content(s)
+            if (url.isEmpty()) continue
+            if (s.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP) continue
+            if (s.format != MediaFormat.MPEG_4) continue
+            out.add(
+                StreamOption(
+                    url = url,
+                    quality = formatLabel(height(s), qualityOf(s)),
+                    sizeText = sizeText(size(s)),
+                    audioUrl = "",
+                    isAudioOnly = false,
+                    extension = "mp4"
+                )
+            )
+        }
+
+        // 2. Best M4A and WebM/Opus audio tracks
+        val m4a = bestAudio(extractor, MediaFormat.M4A)
+        val opus = bestAudio(extractor, MediaFormat.WEBMA_OPUS) ?: bestAudio(extractor, MediaFormat.WEBMA)
+
+        // 3. Video-only streams from 480p up to 2160p (4K)
+        val pickedVideos = bestVideoOnlyUpTo4K(extractor)
+        for (v in pickedVideos) {
+            val url = content(v)
+            if (url.isEmpty()) continue
+            val isWebmVideo = v.format == MediaFormat.WEBM
+            val pairedAudio = if (isWebmVideo) (opus ?: m4a) else (m4a ?: opus)
+            if (pairedAudio == null) continue
+            val audioUrl = content(pairedAudio)
+            if (audioUrl.isEmpty()) continue
+            val useWebmContainer = isWebmVideo && pairedAudio.format != MediaFormat.M4A
+            val vSize = size(v)
+            val aSize = size(pairedAudio)
+            val total = if (vSize > 0 && aSize > 0) vSize + aSize else 0L
+            val h = height(v)
+            out.add(
+                StreamOption(
+                    url = url,
+                    quality = formatLabel(h, qualityOf(v)),
+                    sizeText = sizeText(total),
+                    audioUrl = audioUrl,
+                    isAudioOnly = false,
+                    isWebM = useWebmContainer,
+                    extension = if (useWebmContainer) "webm" else "mp4"
+                )
+            )
+        }
+
+        // 4. Audio-only download options (320 kbps AAC M4A + Original M4A + 128 kbps)
+        val bestAudioSource = m4a ?: opus
+        if (bestAudioSource != null) {
+            val bestUrl = content(bestAudioSource)
+            if (bestUrl.isNotEmpty()) {
+                val origBitrate = audioBitrate(bestAudioSource)
+                val baseSize = size(bestAudioSource)
+                out.add(
+                    StreamOption(
+                        url = bestUrl,
+                        quality = "320 kbps",
+                        sizeText = if (baseSize > 0) sizeText((baseSize * 1.4).toLong()) else "High M4A",
+                        isAudioOnly = true,
+                        targetAudioBitrate = 320_000,
+                        extension = "m4a"
+                    )
+                )
+                if (m4a != null && content(m4a).isNotEmpty()) {
+                    val m4aKbps = audioBitrate(m4a).coerceAtLeast(128)
+                    out.add(
+                        StreamOption(
+                            url = content(m4a),
+                            quality = "$m4aKbps kbps (M4A)",
+                            sizeText = sizeText(size(m4a)),
+                            isAudioOnly = true,
+                            targetAudioBitrate = 0,
+                            extension = "m4a"
+                        )
+                    )
+                }
+                out.add(
+                    StreamOption(
+                        url = bestUrl,
+                        quality = "128 kbps",
+                        sizeText = if (baseSize > 0) sizeText((baseSize * 0.8).toLong()) else "M4A",
+                        isAudioOnly = true,
+                        targetAudioBitrate = 128_000,
+                        extension = "m4a"
+                    )
+                )
+            }
+        }
+    }
+
+    private fun bestVideoOnlyUpTo4K(extractor: YoutubeStreamExtractor): List<Stream> {
+        val targetHeights = setOf(2160, 1440, 1080, 720, 480)
+        val perHeight = LinkedHashMap<Int, Stream>()
+        for (s in safeVideoStreams(extractor, onlyVideoOnly = true)) {
+            if (s.format != MediaFormat.MPEG_4 && s.format != MediaFormat.WEBM) continue
+            if (content(s).isEmpty()) continue
+            val h = normalizeHeight(height(s))
+            if (h !in targetHeights) continue
+            val current = perHeight[h]
+            if (current == null || videoPreferenceScore(s) > videoPreferenceScore(current)) {
+                perHeight[h] = s
+            }
+        }
+        return perHeight.keys.sortedDescending().mapNotNull { perHeight[it] }
+    }
+
+    private fun videoPreferenceScore(s: Stream): Int {
+        var score = 0
+        if (s.format == MediaFormat.MPEG_4) score += 10
+        val codec = codecOf(s)?.lowercase(Locale.US) ?: ""
+        if (codec.startsWith("avc1")) score += 20
+        else if (codec.startsWith("vp9")) score += 8
+        else if (codec.startsWith("av01")) score += 5
+        return score
+    }
+
+    private fun normalizeHeight(h: Int): Int = when {
+        h >= 2000 -> 2160
+        h in 1350..1600 -> 1440
+        h in 1000..1200 -> 1080
+        h in 680..800 -> 720
+        h in 440..540 -> 480
+        else -> h
+    }
+
+    private fun formatLabel(h: Int, raw: String): String = when {
+        h >= 2000 -> "2160p (4K)"
+        h in 1350..1600 -> "1440p (2K)"
+        h in 1000..1200 -> "1080p (FHD)"
+        h in 680..800 -> "720p (HD)"
+        h in 440..540 -> "480p"
+        h in 320..400 -> "360p"
+        else -> raw
+    }
+
+    private fun codecOf(s: Stream): String? {
+        if (s is VideoStream) {
+            return s.codec ?: s.itagItem?.codec
+        }
+        return null
+    }
+
+    private fun bestAudio(extractor: YoutubeStreamExtractor, format: MediaFormat): AudioStream? {
+        var best: AudioStream? = null
+        var bestBitrate = -1L
+        try {
+            val audio: List<AudioStream> = extractor.audioStreams ?: return null
+            for (a in audio) {
+                if (a.format != format) continue
+                if (content(a).isEmpty()) continue
+                val bitrate = audioBitrate(a).toLong()
+                if (best == null || bitrate > bestBitrate) {
+                    best = a
+                    bestBitrate = bitrate
+                }
+            }
+        } catch (t: Throwable) {
+            lastError = describe(t)
+        }
+        return best
+    }
+
+    private fun audioBitrate(a: AudioStream): Int {
+        val avg = a.averageBitrate
+        val raw = a.bitrate
+        val value = if (avg > 0) avg else raw
+        return if (value > 1000) value / 1000 else value
+    }
+
+    private fun safeVideoStreams(extractor: YoutubeStreamExtractor, onlyVideoOnly: Boolean): List<Stream> {
+        val list = ArrayList<Stream>()
+        try {
+            val found = if (onlyVideoOnly) extractor.videoOnlyStreams else extractor.videoStreams
+            if (found != null) list.addAll(found)
+        } catch (t: Throwable) {
+            lastError = describe(t)
+        }
+        return list
+    }
+
+    private fun content(s: Stream): String = s.content ?: ""
+
+    private fun size(s: Stream): Long = (s.itagItem?.contentLength ?: 0L).coerceAtLeast(0L)
+
+    private fun height(s: Stream): Int {
+        if (s is VideoStream && s.height > 0) return s.height
+        return rank(qualityOf(s))
+    }
+
+    private fun qualityOf(s: Stream): String {
+        var q = if (s is VideoStream) s.getResolution() else ""
+        if (q.isNullOrBlank()) {
+            val h = if (s is VideoStream) s.height else 0
+            q = if (h > 0) "${h}p" else "Video"
+        }
+        return q.trim()
+    }
+
+    private fun sortAndTrim(rows: List<StreamOption>): List<StreamOption> {
+        val videos = rows.filter { !it.isAudioOnly }.sortedByDescending { rank(it.quality) }
+        val audios = rows.filter { it.isAudioOnly }.sortedByDescending { rank(it.quality) }
+        val kept = ArrayList<StreamOption>(10)
+        for (row in videos) {
+            if (kept.any { !it.isAudioOnly && it.quality == row.quality }) continue
+            kept.add(row)
+        }
+        for (row in audios) {
+            if (kept.any { it.isAudioOnly && it.quality == row.quality }) continue
+            kept.add(row)
+        }
+        return kept
+    }
+
+    private fun rank(q: String?): Int {
+        if (q == null) return 0
+        val digits = q.replace(Regex("[^0-9]"), "")
+        if (digits.isEmpty()) return 0
+        return try {
+            (if (digits.length > 4) digits.substring(0, 4) else digits).toInt()
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun sizeText(bytes: Long): String {
+        if (bytes <= 0) return ""
+        if (bytes < 1024) return "$bytes B"
+        if (bytes < 1024L * 1024L) return String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+        if (bytes < 1024L * 1024L * 1024L) return String.format(Locale.US, "%.1f MB", bytes / 1048576.0)
+        return String.format(Locale.US, "%.2f GB", bytes / 1073741824.0)
+    }
+
+    private fun describe(t: Throwable?): String {
+        if (t == null) return ""
+        val m = t.message
+        val name = t.javaClass.simpleName
+        val text = if (m.isNullOrEmpty()) name else "$name: $m"
+        return if (text.length > 200) text.substring(0, 200) else text
+    }
+}

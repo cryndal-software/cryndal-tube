@@ -1,0 +1,8 @@
+{
+  "name": "Skyble Tube",
+  "description": "Multi-platform 4K video and 320 kbps audio downloader for YouTube, Facebook, Instagram, WhatsApp stories, TikTok, and X with multi-threaded downloads, share popup, and built-in Media3 video/audio player.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
