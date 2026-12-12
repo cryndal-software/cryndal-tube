@@ -11,6 +11,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Ensure gradle.properties
+        run: |
+          if [ ! -f gradle.properties ]; then
+            printf '%s\n' \
+              'org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' \
+              'org.gradle.parallel=true' \
+              'org.gradle.caching=true' \
+              'kotlin.daemon.jvmargs=-Xmx2g' \
+              'android.useAndroidX=true' \
+              'android.nonTransitiveRClass=true' > gradle.properties
+            echo "gradle.properties was missing, created it with a 4G heap"
+          fi
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
