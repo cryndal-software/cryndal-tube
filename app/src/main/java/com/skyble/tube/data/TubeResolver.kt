@@ -26,13 +26,15 @@ object TubeResolver {
         'Q', '_', 'v', 'z', '_', 'y', 'Y', 'M', '3', '9', 'w'
     ).concatToString()
 
-    private const val ANDROID_UA =
+    const val ANDROID_UA =
         "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
-    private const val VR_UA =
+    const val VR_UA =
         "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12; en_US; " +
             "Quest 3 Build/SQ3A.220605.009.A1) gzip"
-    private const val TS_UA =
+    const val TS_UA =
         "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
+    const val IOS_UA =
+        "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)"
 
     private val HOSTS = arrayOf(
         "https://api.piped.private.coffee",
@@ -170,6 +172,43 @@ object TubeResolver {
         )
     }
 
+    /**
+     * Collects stream lists from multiple independent clients/frontends (ANDROID_VR first)
+     * so download recovery can switch clients immediately if one returns HTTP 403.
+     */
+    fun resolveAllCandidateLists(id: String?): List<List<StreamOption>> {
+        if (id == null || id.length != 11) return emptyList()
+        val lists = ArrayList<List<StreamOption>>(5)
+        val vd = visitorData()
+        val clients = arrayOf(
+            arrayOf(vrClient(), "28", "1.60.19", VR_UA),
+            arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
+            arrayOf(androidClient(vd), "3", "20.10.38", ANDROID_UA)
+        )
+        for (c in clients) {
+            try {
+                val got = player(id, c[0], c[1], c[2], c[3])
+                if (got.isNotEmpty()) lists.add(got)
+            } catch (_: Exception) {
+            }
+        }
+        val pipedOut = ArrayList<StreamOption>()
+        for (host in HOSTS.take(2)) {
+            if (tryPiped(host, id, pipedOut)) {
+                lists.add(pipedOut)
+                break
+            }
+        }
+        val invOut = ArrayList<StreamOption>()
+        for (host in INV_HOSTS.take(2)) {
+            if (tryInvidious(host, id, invOut)) {
+                lists.add(invOut)
+                break
+            }
+        }
+        return lists
+    }
+
     private fun androidClient(visitor: String?): String =
         "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.10.38\"," +
             "\"androidSdkVersion\":34,\"osName\":\"Android\",\"osVersion\":\"14\"," +
@@ -191,9 +230,9 @@ object TubeResolver {
     private fun innertube(id: String, out: MutableList<StreamOption>): Boolean {
         val vd = visitorData()
         val clients = arrayOf(
-            arrayOf(androidClient(vd), "3", "20.10.38", ANDROID_UA),
             arrayOf(vrClient(), "28", "1.60.19", VR_UA),
-            arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA)
+            arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
+            arrayOf(androidClient(vd), "3", "20.10.38", ANDROID_UA)
         )
         for (c in clients) {
             val got = player(id, c[0], c[1], c[2], c[3])
@@ -322,11 +361,17 @@ object TubeResolver {
                     val u = f.optString("url", "")
                     if (u.isEmpty()) continue
                     val len = f.optLong("contentLength", 0L)
-                    val pairedAudio = if (isWebm) (opusAudio ?: m4aAudio) else (m4aAudio ?: opusAudio)
+                    val pairedAudio = if (isWebm) opusAudio else m4aAudio
                     if (pairedAudio == null) continue
-                    val audioLen = if (pairedAudio == opusAudio) opusAudioLen else m4aAudioLen
-                    val useWebmContainer = isWebm && pairedAudio != m4aAudio
-                    val score = (if (isMp4) 10 else 0) + (if (mime.contains("avc1")) 20 else 5)
+                    val audioLen = if (isWebm) opusAudioLen else m4aAudioLen
+                    val useWebmContainer = isWebm
+                    val score = when {
+                        isMp4 && mime.contains("avc1") -> 30
+                        isWebm && mime.contains("vp9") -> 20
+                        isWebm -> 12
+                        mime.contains("av01") -> 5
+                        else -> 10
+                    }
                     val normH = normalizeHeight(parsedHeight)
                     val existing = perHeight[normH]
                     if (existing == null || score > existing.first) {
@@ -419,8 +464,8 @@ object TubeResolver {
         var cn: HttpURLConnection? = null
         return try {
             cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3500
-                readTimeout = 5000
+                connectTimeout = 5000
+                readTimeout = 8000
                 requestMethod = "POST"
                 doOutput = true
                 instanceFollowRedirects = true

@@ -242,11 +242,11 @@ object DownloadCoordinator {
         _toasts.tryEmit("লিংক আবার খোঁজা হচ্ছে…")
         scope.launch {
             val res: ResolutionResult? = withContext(Dispatchers.IO) {
-                var r: ResolutionResult? = try { NpeResolver.resolve(id) } catch (_: Throwable) { null }
-                if (r == null || r.options.isEmpty()) {
-                    r = try { TubeResolver.resolve(id) } catch (_: Throwable) { null }
+                try {
+                    SocialExtractor.resolve("https://www.youtube.com/watch?v=$id")
+                } catch (_: Throwable) {
+                    null
                 }
-                r
             }
             val options = res?.options ?: emptyList()
             if (options.isEmpty()) {

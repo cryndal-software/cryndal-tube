@@ -247,11 +247,11 @@ object NpeResolver {
             val url = content(v)
             if (url.isEmpty()) continue
             val isWebmVideo = v.format == MediaFormat.WEBM
-            val pairedAudio = if (isWebmVideo) (opus ?: m4a) else (m4a ?: opus)
+            val pairedAudio = if (isWebmVideo) opus else m4a
             if (pairedAudio == null) continue
             val audioUrl = content(pairedAudio)
             if (audioUrl.isEmpty()) continue
-            val useWebmContainer = isWebmVideo && pairedAudio.format != MediaFormat.M4A
+            val useWebmContainer = isWebmVideo
             val vSize = size(v)
             val aSize = size(pairedAudio)
             val total = if (vSize > 0 && aSize > 0) vSize + aSize else 0L
@@ -330,13 +330,15 @@ object NpeResolver {
     }
 
     private fun videoPreferenceScore(s: Stream): Int {
-        var score = 0
-        if (s.format == MediaFormat.MPEG_4) score += 10
         val codec = codecOf(s)?.lowercase(Locale.US) ?: ""
-        if (codec.startsWith("avc1")) score += 20
-        else if (codec.startsWith("vp9")) score += 8
-        else if (codec.startsWith("av01")) score += 5
-        return score
+        return when {
+            s.format == MediaFormat.MPEG_4 && codec.startsWith("avc1") -> 30
+            s.format == MediaFormat.WEBM && codec.startsWith("vp9") -> 20
+            s.format == MediaFormat.WEBM -> 12
+            codec.startsWith("av01") -> 5
+            s.format == MediaFormat.MPEG_4 -> 10
+            else -> 1
+        }
     }
 
     private fun normalizeHeight(h: Int): Int = when {

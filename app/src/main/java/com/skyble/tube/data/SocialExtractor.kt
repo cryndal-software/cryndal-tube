@@ -44,8 +44,26 @@ object SocialExtractor {
         return when (source) {
             MediaSource.YOUTUBE -> {
                 val id = TubeResolver.videoId(rawUrl)
+                val vr = TubeResolver.resolve(id)
                 val npe = NpeResolver.resolve(id)
-                if (npe.options.isNotEmpty()) npe else TubeResolver.resolve(id)
+                when {
+                    vr.options.isNotEmpty() && npe.options.isNotEmpty() -> {
+                        val merged = ArrayList<StreamOption>(vr.options.size + npe.options.size)
+                        val seen = HashSet<String>()
+                        for (opt in vr.options) {
+                            if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
+                        }
+                        for (opt in npe.options) {
+                            if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
+                        }
+                        npe.copy(
+                            title = npe.title.ifBlank { vr.title },
+                            options = merged
+                        )
+                    }
+                    vr.options.isNotEmpty() -> vr
+                    else -> npe
+                }
             }
             MediaSource.FACEBOOK -> resolveFacebook(rawUrl)
             MediaSource.INSTAGRAM -> resolveInstagram(rawUrl)
