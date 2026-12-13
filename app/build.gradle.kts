@@ -11,8 +11,8 @@ android {
         applicationId = "com.cryndal.tube"
         minSdk = 21
         targetSdk = 36
-        versionCode = 12
-        versionName = "2.1"
+        versionCode = 13
+        versionName = "2.0"
     }
 
     signingConfigs {
