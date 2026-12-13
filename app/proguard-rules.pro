@@ -7,3 +7,10 @@
 -dontwarn javax.annotation.**
 -dontwarn okio.**
 -dontwarn okhttp3.**
+
+# Optional Rhino integrations that never run on Android.
+-dontwarn java.beans.**
+-dontwarn javax.script.**
+-dontwarn jdk.dynalink.**
+# Annotations only, stripped at compile time.
+-dontwarn org.jspecify.annotations.**
