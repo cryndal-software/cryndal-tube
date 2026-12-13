@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -20,7 +21,6 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.skyble.tube.data.AppThemeMode
 import com.skyble.tube.data.SettingsStore
-import com.skyble.tube.data.WhatsAppStatusRepository
 import com.skyble.tube.ui.SkybleTubeApp
 import com.skyble.tube.ui.theme.SkybleTubeTheme
 
@@ -38,14 +38,6 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         viewModel.onNotificationPermissionResult(granted)
-    }
-
-    private val whatsAppFolderLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            viewModel.onWhatsAppFolderPicked(result.data?.data)
-        }
     }
 
     private val downloadFolderLauncher = registerForActivityResult(
@@ -72,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        clearAppBrightnessOverride()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(0xFF121722.toInt())
@@ -150,13 +143,6 @@ class MainActivity : ComponentActivity() {
                     onPlayDownloadedJob = viewModel::playDownloadedJob,
                     onOpenExternalJob = { job -> viewModel.openExternal(this@MainActivity, job) },
                     onClearDone = viewModel::clearDone,
-                    onPickWhatsAppFolder = {
-                        whatsAppFolderLauncher.launch(WhatsAppStatusRepository.buildPickerIntent())
-                    },
-                    onRefreshWhatsApp = viewModel::refreshWhatsAppStatuses,
-                    onOpenWhatsAppStatus = viewModel::openWhatsAppStatus,
-                    onSaveWhatsAppStatus = viewModel::saveWhatsAppStatus,
-                    onDismissImagePreview = viewModel::dismissImagePreview,
                     onPickLocalMediaFile = {
                         openLocalMediaLauncher.launch(arrayOf("video/*", "audio/*"))
                     },
@@ -178,9 +164,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (viewModel.uiState.value.activePlayer == null) {
+            clearAppBrightnessOverride()
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         viewModel.handleIncomingIntent(intent)
+    }
+
+    private fun clearAppBrightnessOverride() {
+        val lp = window.attributes
+        if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            window.attributes = lp
+        }
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 }

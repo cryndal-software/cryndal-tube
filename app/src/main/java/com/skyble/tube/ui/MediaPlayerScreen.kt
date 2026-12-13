@@ -4,9 +4,11 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -20,10 +22,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -94,6 +99,12 @@ import com.skyble.tube.ui.theme.SkybleColors
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+private enum class PlayerRotationMode {
+    AUTO,
+    LANDSCAPE,
+    PORTRAIT
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun MediaPlayerOverlay(
@@ -103,6 +114,8 @@ fun MediaPlayerOverlay(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val configuration = LocalConfiguration.current
+    val isCurrentlyLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val audioManager = remember {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -114,6 +127,7 @@ fun MediaPlayerOverlay(
 
     var audioStudioMode by remember(currentItem.uri) { mutableStateOf(currentItem.isAudio) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var rotationMode by remember { mutableStateOf(PlayerRotationMode.AUTO) }
     var isLocked by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -133,6 +147,9 @@ fun MediaPlayerOverlay(
     var hudMessage by remember { mutableStateOf<String?>(null) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showSleepMenu by remember { mutableStateOf(false) }
+    var lastSeekDir by remember { mutableIntStateOf(0) }
+    var cumulativeSeekSec by remember { mutableIntStateOf(0) }
+    var lastSeekTimestampMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -140,11 +157,34 @@ fun MediaPlayerOverlay(
         }
     }
 
+    fun seekRelative(seconds: Int) {
+        val now = System.currentTimeMillis()
+        val dir = if (seconds < 0) -1 else 1
+        if (dir == lastSeekDir && (now - lastSeekTimestampMs) <= 1000L) {
+            cumulativeSeekSec += seconds
+        } else {
+            lastSeekDir = dir
+            cumulativeSeekSec = seconds
+        }
+        lastSeekTimestampMs = now
+        val dur = exoPlayer.duration.coerceAtLeast(0L)
+        val rawTarget = exoPlayer.currentPosition + seconds * 1000L
+        val clamped = if (dur > 0L) rawTarget.coerceIn(0L, dur) else rawTarget.coerceAtLeast(0L)
+        exoPlayer.seekTo(clamped)
+        currentPosition = clamped
+        seekSliderPos = if (dur > 0L) (clamped.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        hudMessage = if (cumulativeSeekSec > 0) "+${cumulativeSeekSec}s" else "${cumulativeSeekSec}s"
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             exoPlayer.release()
             if (activity != null) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val lp = activity.window.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                activity.window.attributes = lp
+                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
@@ -231,17 +271,39 @@ fun MediaPlayerOverlay(
         hudMessage = "Sleep Timer: Paused"
     }
 
-    // Fullscreen system bars + orientation handling
-    LaunchedEffect(isFullscreen) {
+    // Keep screen on only during active video playback, and clear brightness override in Audio mode
+    LaunchedEffect(isPlaying, audioStudioMode) {
         if (activity != null) {
-            activity.requestedOrientation = if (isFullscreen) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            if (isPlaying && !audioStudioMode) {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
+                activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            if (audioStudioMode) {
+                val lp = activity.window.attributes
+                if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    activity.window.attributes = lp
+                }
+            }
+        }
+    }
+
+    // Fullscreen system bars + Auto / Manual rotation handling
+    LaunchedEffect(isFullscreen, rotationMode, audioStudioMode) {
+        if (activity != null) {
+            activity.requestedOrientation = if (audioStudioMode) {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                when (rotationMode) {
+                    PlayerRotationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                    PlayerRotationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    PlayerRotationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
             }
             val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (isFullscreen) {
+            if (isFullscreen && !audioStudioMode) {
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
                 controller.show(WindowInsetsCompat.Type.systemBars())
@@ -252,6 +314,9 @@ fun MediaPlayerOverlay(
     BackHandler {
         if (isFullscreen) {
             isFullscreen = false
+            if (rotationMode == PlayerRotationMode.LANDSCAPE) {
+                rotationMode = PlayerRotationMode.AUTO
+            }
         } else {
             onClose()
         }
@@ -321,7 +386,17 @@ fun MediaPlayerOverlay(
             // Full-featured Video Player
             var brightnessFrac by remember {
                 mutableFloatStateOf(
-                    activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+                    activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f }
+                        ?: run {
+                            try {
+                                (Settings.System.getInt(
+                                    context.contentResolver,
+                                    Settings.System.SCREEN_BRIGHTNESS
+                                ) / 255f).coerceIn(0.05f, 1.0f)
+                            } catch (_: Exception) {
+                                0.5f
+                            }
+                        }
                 )
             }
             val maxVol = remember(audioManager) {
@@ -342,12 +417,9 @@ fun MediaPlayerOverlay(
                             onDoubleTap = { offset ->
                                 if (isLocked) return@detectTapGestures
                                 if (offset.x < size.width / 2f) {
-                                    exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                    hudMessage = "⏪ -10s"
+                                    seekRelative(-10)
                                 } else {
-                                    val target = exoPlayer.currentPosition + 10_000L
-                                    exoPlayer.seekTo(if (duration > 0) target.coerceAtMost(duration) else target)
-                                    hudMessage = "⏩ +10s"
+                                    seekRelative(10)
                                 }
                             }
                         )
@@ -423,6 +495,12 @@ fun MediaPlayerOverlay(
                                 Icon(ImageVector.vectorResource(R.drawable.ic_brightness), contentDescription = null, tint = SkybleColors.Amber)
                             } else if (msg.startsWith("Volume")) {
                                 Icon(ImageVector.vectorResource(R.drawable.ic_volume_up), contentDescription = null, tint = SkybleColors.Sky)
+                            } else if (msg.startsWith("-")) {
+                                Icon(ImageVector.vectorResource(R.drawable.ic_fast_rewind), contentDescription = null, tint = SkybleColors.BrandGlow)
+                            } else if (msg.startsWith("+")) {
+                                Icon(ImageVector.vectorResource(R.drawable.ic_fast_forward), contentDescription = null, tint = SkybleColors.BrandGlow)
+                            } else if (msg.startsWith("Rotat")) {
+                                Icon(ImageVector.vectorResource(R.drawable.ic_screen_rotation), contentDescription = null, tint = SkybleColors.Sky)
                             }
                             Text(
                                 text = msg,
@@ -517,6 +595,31 @@ fun MediaPlayerOverlay(
                                         )
                                     }
                                 }
+                                IconButton(
+                                    onClick = {
+                                        val nextMode = if (isCurrentlyLandscape) {
+                                            PlayerRotationMode.PORTRAIT
+                                        } else {
+                                            PlayerRotationMode.LANDSCAPE
+                                        }
+                                        rotationMode = nextMode
+                                        if (nextMode == PlayerRotationMode.LANDSCAPE) {
+                                            isFullscreen = true
+                                        }
+                                        hudMessage = if (nextMode == PlayerRotationMode.LANDSCAPE) {
+                                            "Rotation: Landscape"
+                                        } else {
+                                            "Rotation: Portrait"
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("player_rotate_button")
+                                ) {
+                                    Icon(
+                                        imageVector = ImageVector.vectorResource(R.drawable.ic_screen_rotation),
+                                        contentDescription = "Rotate Screen",
+                                        tint = Color.White
+                                    )
+                                }
                                 IconButton(onClick = { audioStudioMode = true }) {
                                     Icon(
                                         imageVector = ImageVector.vectorResource(R.drawable.ic_headphones),
@@ -572,10 +675,7 @@ fun MediaPlayerOverlay(
                                     }
                                 }
                                 IconButton(
-                                    onClick = {
-                                        exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                        hudMessage = "⏪ -10s"
-                                    }
+                                    onClick = { seekRelative(-10) }
                                 ) {
                                     Icon(
                                         imageVector = ImageVector.vectorResource(R.drawable.ic_fast_rewind),
@@ -603,11 +703,7 @@ fun MediaPlayerOverlay(
                                     )
                                 }
                                 IconButton(
-                                    onClick = {
-                                        val target = exoPlayer.currentPosition + 10_000L
-                                        exoPlayer.seekTo(if (duration > 0) target.coerceAtMost(duration) else target)
-                                        hudMessage = "⏩ +10s"
-                                    }
+                                    onClick = { seekRelative(10) }
                                 ) {
                                     Icon(
                                         imageVector = ImageVector.vectorResource(R.drawable.ic_fast_forward),
@@ -681,7 +777,12 @@ fun MediaPlayerOverlay(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         Box {
                                             PlayerPillChip(
                                                 icon = ImageVector.vectorResource(R.drawable.ic_speed),
@@ -732,10 +833,40 @@ fun MediaPlayerOverlay(
                                                 }
                                             }
                                         )
+
+                                        PlayerPillChip(
+                                            icon = ImageVector.vectorResource(R.drawable.ic_screen_rotation),
+                                            label = when (rotationMode) {
+                                                PlayerRotationMode.AUTO -> "Auto Rotate"
+                                                PlayerRotationMode.LANDSCAPE -> "Landscape"
+                                                PlayerRotationMode.PORTRAIT -> "Portrait"
+                                            },
+                                            active = rotationMode == PlayerRotationMode.AUTO,
+                                            onClick = {
+                                                rotationMode = when (rotationMode) {
+                                                    PlayerRotationMode.AUTO -> PlayerRotationMode.LANDSCAPE
+                                                    PlayerRotationMode.LANDSCAPE -> PlayerRotationMode.PORTRAIT
+                                                    PlayerRotationMode.PORTRAIT -> PlayerRotationMode.AUTO
+                                                }
+                                                hudMessage = when (rotationMode) {
+                                                    PlayerRotationMode.AUTO -> "Rotation: Auto"
+                                                    PlayerRotationMode.LANDSCAPE -> "Rotation: Landscape"
+                                                    PlayerRotationMode.PORTRAIT -> "Rotation: Portrait"
+                                                }
+                                            }
+                                        )
                                     }
 
                                     IconButton(
-                                        onClick = { isFullscreen = !isFullscreen },
+                                        onClick = {
+                                            val nextFs = !isFullscreen
+                                            isFullscreen = nextFs
+                                            if (nextFs && rotationMode == PlayerRotationMode.PORTRAIT) {
+                                                rotationMode = PlayerRotationMode.LANDSCAPE
+                                            } else if (!nextFs && rotationMode == PlayerRotationMode.LANDSCAPE) {
+                                                rotationMode = PlayerRotationMode.AUTO
+                                            }
+                                        },
                                         modifier = Modifier.testTag("player_fullscreen_button")
                                     ) {
                                         Icon(

@@ -6,8 +6,7 @@ enum class MediaSource(val displayName: String) {
     INSTAGRAM("Instagram"),
     TIKTOK("TikTok"),
     TWITTER("X / Twitter"),
-    WEB("Web"),
-    WHATSAPP("WhatsApp")
+    WEB("Web")
 }
 
 data class StreamOption(
@@ -45,14 +44,6 @@ data class SearchVideoItem(
     val viewCount: Long
 )
 
-data class WhatsAppStatusItem(
-    val uri: String,
-    val name: String,
-    val isVideo: Boolean,
-    val sizeBytes: Long,
-    val lastModified: Long
-)
-
 data class PlayerMediaItem(
     val uri: String,
     val title: String,
@@ -75,6 +66,7 @@ data class DownloadJob(
     val uri: String = "",
     val done: Long = 0L,
     val total: Long = 0L,
+    val progressPercent: Int = -1,
     val attempt: Int = 0,
     val created: Long = 0L,
     val finished: Long = 0L,

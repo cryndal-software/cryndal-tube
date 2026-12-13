@@ -115,7 +115,16 @@ class DownloadService : Service() {
             else -> "Cryndal Tube Download"
         }
 
-        val (pct, indeterminate, subText) = if (primary != null && primary.total > 0L) {
+        val (pct, indeterminate, subText) = if (primary != null && primary.progressPercent in 0..99) {
+            val parts = buildString {
+                if (primary.message.isNotEmpty()) append(primary.message).append(" · ")
+                else if (primary.quality.isNotEmpty()) append(primary.quality).append(" · ")
+                append("${primary.progressPercent}%")
+                if (primary.speedText.isNotEmpty()) append(" · ").append(primary.speedText)
+                if (primary.threadCount > 1) append(" · ${primary.threadCount}x")
+            }
+            Triple(primary.progressPercent, false, parts)
+        } else if (primary != null && primary.total > 0L) {
             val shown = primary.done.coerceAtMost(primary.total)
             val percent = ((shown * 100) / primary.total).toInt().coerceIn(0, 99)
             val parts = buildString {

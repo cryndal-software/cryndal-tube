@@ -13,8 +13,8 @@ import java.util.regex.Pattern
 
 /**
  * Extracts downloadable video & audio streams from YouTube (via NewPipeExtractor v0.26.5 first,
- * with InnerTube fallback), Facebook, Instagram, TikTok, X/Twitter, NewPipe-supported platforms,
- * and general HTML5/OpenGraph web pages using OkHttp.
+ * with InnerTube fallback), Facebook (Reels, /share/r/, /share/v/, fb.watch, Watch),
+ * Instagram, TikTok, X/Twitter, NewPipe-supported platforms, and HTML5/OpenGraph pages.
  */
 object SocialExtractor {
 
@@ -24,6 +24,8 @@ object SocialExtractor {
     private const val MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    private const val FB_CRAWLER_UA =
+        "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
 
     fun detectSource(url: String): MediaSource {
         val u = url.lowercase(Locale.US)
@@ -71,69 +73,238 @@ object SocialExtractor {
         }
     }
 
-    // ------------------------------------------------------------ Facebook
+    // ------------------------------------------------------------ Facebook (Reels, /share/r/, Watch, fb.watch)
 
     private fun resolveFacebook(rawUrl: String): ResolutionResult {
-        val finalUrl = followRedirects(rawUrl)
+        val cleanedInput = unwrapFacebookRedirect(rawUrl)
+        val (redirectedUrl, initialHtml) = fetchWithFinalUrl(cleanedInput, DESKTOP_UA, facebookNav = true)
+        var canonUrl = redirectedUrl.ifBlank { cleanedInput }
+
         val options = ArrayList<StreamOption>()
         var title = "Facebook Video"
         var thumb = ""
 
-        val htmlPages = listOfNotNull(
-            fetchText(finalUrl, DESKTOP_UA),
-            fetchText(toMobileFacebook(finalUrl), MOBILE_UA)
-        )
-
-        for (html in htmlPages) {
-            val doc = try { Jsoup.parse(html) } catch (_: Exception) { null }
-            if (doc != null) {
-                val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")
-                if (!ogTitle.isNullOrBlank()) title = ogTitle.trim()
-                val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")
-                if (!ogImage.isNullOrBlank() && thumb.isEmpty()) thumb = ogImage.trim()
-                val ogVideo = doc.selectFirst("meta[property=og:video], meta[property=og:video:secure_url]")?.attr("content")
-                if (!ogVideo.isNullOrBlank()) addUniqueVideo(options, unescapeUrl(ogVideo), "HD / Original")
-            }
-
-            val hdPatterns = listOf(
-                "\"browser_native_hd_url\"\\s*:\\s*\"([^\"]+)\"",
-                "\"playable_url_quality_hd\"\\s*:\\s*\"([^\"]+)\"",
-                "\"hd_src_no_ratelimit\"\\s*:\\s*\"([^\"]+)\"",
-                "\"hd_src\"\\s*:\\s*\"([^\"]+)\""
-            )
-            val sdPatterns = listOf(
-                "\"browser_native_sd_url\"\\s*:\\s*\"([^\"]+)\"",
-                "\"playable_url\"\\s*:\\s*\"([^\"]+)\"",
-                "\"sd_src_no_ratelimit\"\\s*:\\s*\"([^\"]+)\"",
-                "\"sd_src\"\\s*:\\s*\"([^\"]+)\""
-            )
-
-            for (pat in hdPatterns) {
-                extractRegex(html, pat)?.let { addUniqueVideo(options, unescapeUrl(it), "1080p (HD)") }
-            }
-            for (pat in sdPatterns) {
-                extractRegex(html, pat)?.let { addUniqueVideo(options, unescapeUrl(it), "480p (SD)") }
-            }
-            extractRegex(html, "video_redirect/\\?src=([^\"&]+)")?.let { encoded ->
-                val decoded = try { URLDecoder.decode(encoded, "UTF-8") } catch (_: Exception) { encoded }
-                addUniqueVideo(options, unescapeUrl(decoded), "MP4 Video")
+        val htmlPages = ArrayList<String>(5)
+        if (!initialHtml.isNullOrBlank()) {
+            htmlPages.add(initialHtml)
+            extractFacebookCanonical(initialHtml)?.let { foundCanon ->
+                if (foundCanon.startsWith("http")) canonUrl = foundCanon
             }
         }
 
+        // Normalize to www.facebook.com and detect numeric reel/video ID if present
+        val normalizedUrl = normalizeFacebookUrl(canonUrl)
+        val reelId = extractRegex(normalizedUrl, "(?:/reel/|/videos/|/watch/?\\?v=|story_fbid=)(\\d+)")
+
+        val targets = LinkedHashSet<String>()
+        targets.add(normalizedUrl)
+        if (reelId != null) {
+            targets.add("https://www.facebook.com/reel/$reelId/")
+            targets.add("https://www.facebook.com/watch/?v=$reelId")
+            targets.add("https://m.facebook.com/reel/$reelId/")
+        } else {
+            targets.add(normalizedUrl.replace("://www.facebook.com", "://m.facebook.com"))
+        }
+        val encodedTarget = try {
+            URLEncoder.encode(normalizedUrl, "UTF-8")
+        } catch (_: Exception) {
+            ""
+        }
+        if (encodedTarget.isNotEmpty()) {
+            targets.add("https://www.facebook.com/plugins/video.php?href=$encodedTarget&show_text=0")
+        }
+
+        for (target in targets) {
+            val isMobile = target.contains("://m.facebook.com")
+            val body = fetchText(
+                url = target,
+                ua = if (isMobile) MOBILE_UA else DESKTOP_UA,
+                facebookNav = true
+            )
+            if (!body.isNullOrBlank()) {
+                htmlPages.add(body)
+                if (options.isNotEmpty()) break
+                extractFacebookFromHtml(body, options)?.let { meta ->
+                    if (meta.first.isNotBlank()) title = meta.first
+                    if (meta.second.isNotBlank() && thumb.isEmpty()) thumb = meta.second
+                }
+                if (options.isNotEmpty()) break
+            }
+        }
+
+        if (options.isEmpty()) {
+            // Crawler UA often receives direct og:video tags on public Reels
+            for (target in listOf(normalizedUrl, reelId?.let { "https://www.facebook.com/reel/$it/" })) {
+                if (target.isNullOrBlank()) continue
+                val botHtml = fetchText(target, FB_CRAWLER_UA, facebookNav = false)
+                if (!botHtml.isNullOrBlank()) {
+                    htmlPages.add(botHtml)
+                    extractFacebookFromHtml(botHtml, options)?.let { meta ->
+                        if (meta.first.isNotBlank()) title = meta.first
+                        if (meta.second.isNotBlank() && thumb.isEmpty()) thumb = meta.second
+                    }
+                    if (options.isNotEmpty()) break
+                }
+            }
+        }
+
+        if (options.isEmpty()) {
+            for (html in htmlPages) {
+                extractFacebookFromHtml(html, options)?.let { meta ->
+                    if (meta.first.isNotBlank()) title = meta.first
+                    if (meta.second.isNotBlank() && thumb.isEmpty()) thumb = meta.second
+                }
+                if (options.isNotEmpty()) break
+            }
+        }
+
+        if (title == "Facebook Video" && normalizedUrl.contains("/reel")) {
+            title = "Facebook Reel"
+        }
         appendAudioExtractOption(options)
         return ResolutionResult(
             title = title,
             options = options,
             thumbnailUrl = thumb,
             source = MediaSource.FACEBOOK,
-            pageUrl = finalUrl
+            pageUrl = normalizedUrl
         )
     }
 
-    private fun toMobileFacebook(url: String): String =
-        url.replace("://www.facebook.com", "://mbasic.facebook.com")
-            .replace("://m.facebook.com", "://mbasic.facebook.com")
-            .replace("://facebook.com", "://mbasic.facebook.com")
+    private fun extractFacebookFromHtml(
+        html: String,
+        options: MutableList<StreamOption>
+    ): Pair<String, String>? {
+        var title = ""
+        var thumb = ""
+
+        val doc = try { Jsoup.parse(html) } catch (_: Exception) { null }
+        if (doc != null) {
+            val ogTitle = doc.selectFirst("meta[property=og:title]")?.attr("content")
+                ?: doc.selectFirst("meta[name=twitter:title]")?.attr("content")
+                ?: doc.title()
+            if (!ogTitle.isNullOrBlank() &&
+                !ogTitle.equals("Facebook", ignoreCase = true) &&
+                !ogTitle.contains("Log in", ignoreCase = true)
+            ) {
+                title = ogTitle.trim()
+            }
+            val ogImage = doc.selectFirst("meta[property=og:image]")?.attr("content")
+            if (!ogImage.isNullOrBlank()) thumb = ogImage.trim()
+            val ogVideo = doc.selectFirst("meta[property=og:video], meta[property=og:video:secure_url], meta[property=og:video:url]")
+                ?.attr("content")
+            if (!ogVideo.isNullOrBlank()) {
+                addUniqueVideo(options, unescapeUrl(ogVideo), "HD / Original")
+            }
+            doc.select("video source[src], video[src]").forEach { el ->
+                val src = el.attr("src")
+                if (src.isNotBlank()) addUniqueVideo(options, unescapeUrl(src), "MP4 Video")
+            }
+        }
+
+        val hdPatterns = listOf(
+            "\"browser_native_hd_url\"\\s*:\\s*\"([^\"]+)\"",
+            "\"playable_url_quality_hd\"\\s*:\\s*\"([^\"]+)\"",
+            "\"hd_src_no_ratelimit\"\\s*:\\s*\"([^\"]+)\"",
+            "\"hd_src\"\\s*:\\s*\"([^\"]+)\"",
+            "\"hd_url\"\\s*:\\s*\"([^\"]+)\""
+        )
+        val sdPatterns = listOf(
+            "\"browser_native_sd_url\"\\s*:\\s*\"([^\"]+)\"",
+            "\"playable_url\"\\s*:\\s*\"([^\"]+)\"",
+            "\"sd_src_no_ratelimit\"\\s*:\\s*\"([^\"]+)\"",
+            "\"sd_src\"\\s*:\\s*\"([^\"]+)\"",
+            "\"sd_url\"\\s*:\\s*\"([^\"]+)\""
+        )
+
+        for (pat in hdPatterns) {
+            extractAllRegex(html, pat).forEach {
+                addUniqueVideo(options, unescapeUrl(it), "1080p (HD)")
+            }
+        }
+
+        // Modern Relay progressive_urls array
+        val progressiveMatcher = Pattern.compile(
+            "\"progressive_url\"\\s*:\\s*\"([^\"]+)\"[^\\}]{0,180}?\"quality\"\\s*:\\s*\"(HD|SD)\"",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(html)
+        while (progressiveMatcher.find()) {
+            val u = unescapeUrl(progressiveMatcher.group(1) ?: "")
+            val q = progressiveMatcher.group(2)?.uppercase(Locale.US) ?: "HD"
+            addUniqueVideo(options, u, if (q == "HD") "1080p (HD)" else "480p (SD)")
+        }
+        extractAllRegex(html, "\"progressive_url\"\\s*:\\s*\"([^\"]+)\"").forEach {
+            addUniqueVideo(options, unescapeUrl(it), "HD Video")
+        }
+
+        for (pat in sdPatterns) {
+            extractAllRegex(html, pat).forEach {
+                addUniqueVideo(options, unescapeUrl(it), "480p (SD)")
+            }
+        }
+
+        extractRegex(html, "video_redirect/\\?src=([^\"&]+)")?.let { encoded ->
+            val decoded = try { URLDecoder.decode(encoded, "UTF-8") } catch (_: Exception) { encoded }
+            addUniqueVideo(options, unescapeUrl(decoded), "MP4 Video")
+        }
+
+        // Last-resort scan for progressive fbcdn .mp4 URLs embedded in scripts (excluding audio/dash segments)
+        if (options.isEmpty()) {
+            val cdnPat = Pattern.compile(
+                "(https?:(?:\\\\/|/)+[^\"'\\s<>\\\\]*fbcdn\\.net[^\"'\\s<>\\\\]*\\.mp4[^\"'\\s<>\\\\]*)"
+            ).matcher(html)
+            while (cdnPat.find()) {
+                val cand = unescapeUrl(cdnPat.group(1) ?: "")
+                val lower = cand.lowercase(Locale.US)
+                if (lower.contains("bytestart=") ||
+                    lower.contains("audio") ||
+                    lower.contains("dash_aac") ||
+                    lower.contains("hev_aac")
+                ) {
+                    continue
+                }
+                addUniqueVideo(options, cand, "HD Video")
+                if (options.size >= 3) break
+            }
+        }
+
+        return title to thumb
+    }
+
+    private fun extractFacebookCanonical(html: String): String? {
+        try {
+            val doc = Jsoup.parse(html)
+            val ogUrl = doc.selectFirst("meta[property=og:url]")?.attr("content")
+            if (!ogUrl.isNullOrBlank() && (ogUrl.contains("/reel/") || ogUrl.contains("/videos/") || ogUrl.contains("watch"))) {
+                return ogUrl.trim()
+            }
+            val canon = doc.selectFirst("link[rel=canonical]")?.attr("href")
+            if (!canon.isNullOrBlank() && (canon.contains("/reel/") || canon.contains("/videos/") || canon.contains("watch"))) {
+                return canon.trim()
+            }
+        } catch (_: Exception) {
+        }
+        val embedded = extractRegex(html, "\"(?:canonical_url|permalink_url|url)\"\\s*:\\s*\"(https?:\\\\/\\\\/[^\"]*facebook\\.com\\\\/(?:reel|videos|watch)[^\"]+)\"")
+        return embedded?.let { unescapeUrl(it) }
+    }
+
+    private fun unwrapFacebookRedirect(url: String): String {
+        if (url.contains("l.facebook.com/l.php") || url.contains("lm.facebook.com/l.php")) {
+            val u = extractRegex(url, "[?&]u=([^&]+)")
+            if (!u.isNullOrBlank()) {
+                return try { URLDecoder.decode(u, "UTF-8") } catch (_: Exception) { url }
+            }
+        }
+        return url
+    }
+
+    private fun normalizeFacebookUrl(url: String): String {
+        return url
+            .replace("://m.facebook.com", "://www.facebook.com")
+            .replace("://mbasic.facebook.com", "://www.facebook.com")
+            .replace("://web.facebook.com", "://www.facebook.com")
+            .replace("://touch.facebook.com", "://www.facebook.com")
+    }
 
     // ------------------------------------------------------------ Instagram
 
@@ -434,14 +605,30 @@ object SocialExtractor {
         return if (m.find()) m.group(1) else null
     }
 
+    private fun extractAllRegex(text: String, regex: String): List<String> {
+        val out = ArrayList<String>()
+        val m = Pattern.compile(regex).matcher(text)
+        while (m.find()) {
+            m.group(1)?.let { out.add(it) }
+        }
+        return out
+    }
+
     private fun unescapeUrl(raw: String): String {
         var s = raw
+            .replace("\\u002F", "/")
+            .replace("\\u002f", "/")
             .replace("\\/", "/")
             .replace("\\u0026", "&")
             .replace("\\u0025", "%")
             .replace("\\u003d", "=")
+            .replace("\\u003D", "=")
             .replace("\\u003F", "?")
+            .replace("\\u003f", "?")
+            .replace("&#x2F;", "/")
+            .replace("&#038;", "&")
             .replace("&amp;", "&")
+            .replace("&quot;", "\"")
         if (s.startsWith("//")) s = "https:$s"
         return s.trim()
     }
@@ -450,8 +637,9 @@ object SocialExtractor {
         return try {
             val req = Request.Builder()
                 .url(url)
-                .head()
+                .get()
                 .header("User-Agent", MOBILE_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .build()
             NetClient.apiClient.newCall(req).execute().use { resp ->
                 resp.request.url.toString()
@@ -461,15 +649,49 @@ object SocialExtractor {
         }
     }
 
-    private fun fetchText(url: String, ua: String): String? {
+    private fun fetchWithFinalUrl(
+        url: String,
+        ua: String,
+        facebookNav: Boolean
+    ): Pair<String, String?> {
         return try {
-            val req = Request.Builder()
+            val b = Request.Builder()
                 .url(url)
                 .header("User-Agent", ua)
-                .header("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Accept-Language", "en-US,en;q=0.9")
-                .build()
-            NetClient.apiClient.newCall(req).execute().use { resp ->
+            if (facebookNav) {
+                b.header("Sec-Fetch-Dest", "document")
+                b.header("Sec-Fetch-Mode", "navigate")
+                b.header("Sec-Fetch-Site", "none")
+                b.header("Sec-Fetch-User", "?1")
+                b.header("Upgrade-Insecure-Requests", "1")
+            }
+            NetClient.apiClient.newCall(b.build()).execute().use { resp ->
+                val final = resp.request.url.toString()
+                val body = if (resp.isSuccessful) resp.body?.string() else null
+                final to body
+            }
+        } catch (_: Exception) {
+            url to null
+        }
+    }
+
+    private fun fetchText(url: String, ua: String, facebookNav: Boolean = false): String? {
+        return try {
+            val b = Request.Builder()
+                .url(url)
+                .header("User-Agent", ua)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
+                .header("Accept-Language", "en-US,en;q=0.9")
+            if (facebookNav) {
+                b.header("Sec-Fetch-Dest", "document")
+                b.header("Sec-Fetch-Mode", "navigate")
+                b.header("Sec-Fetch-Site", "none")
+                b.header("Sec-Fetch-User", "?1")
+                b.header("Upgrade-Insecure-Requests", "1")
+            }
+            NetClient.apiClient.newCall(b.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 resp.body?.string()
             }

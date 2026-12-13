@@ -70,7 +70,8 @@ object TubeResolver {
         if (raw == null) return null
         val s = raw.trim()
         val m = LINK_PATTERN.matcher(s)
-        return if (m.find()) m.group() else s
+        if (!m.find()) return s
+        return m.group().trimEnd('.', ',', ';', ')', ']', '"', '\'')
     }
 
     fun friendlyError(): String {

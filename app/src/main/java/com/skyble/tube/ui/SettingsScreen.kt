@@ -227,7 +227,7 @@ fun SettingsScreen(
                     SettingsSectionCard(
                         icon = ImageVector.vectorResource(R.drawable.ic_folder_open),
                         title = "Download Folder",
-                        subtitle = "Choose where downloaded videos, audio, and stories are saved"
+                        subtitle = "Choose where downloaded videos and audio are saved"
                     ) {
                         Surface(
                             color = SkybleColors.SurfaceElevated,

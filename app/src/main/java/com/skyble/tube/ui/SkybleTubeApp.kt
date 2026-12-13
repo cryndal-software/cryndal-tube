@@ -26,9 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,7 +36,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
@@ -84,7 +80,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.skyble.tube.MainUiState
 import com.skyble.tube.R
@@ -95,7 +90,6 @@ import com.skyble.tube.model.DownloadJob
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.SearchVideoItem
 import com.skyble.tube.model.StreamOption
-import com.skyble.tube.model.WhatsAppStatusItem
 import com.skyble.tube.ui.theme.SkybleColors
 import java.util.Locale
 
@@ -122,11 +116,6 @@ fun SkybleTubeApp(
     onPlayDownloadedJob: (DownloadJob) -> Unit,
     onOpenExternalJob: (DownloadJob) -> Unit,
     onClearDone: () -> Unit,
-    onPickWhatsAppFolder: () -> Unit,
-    onRefreshWhatsApp: () -> Unit,
-    onOpenWhatsAppStatus: (WhatsAppStatusItem) -> Unit,
-    onSaveWhatsAppStatus: (WhatsAppStatusItem) -> Unit,
-    onDismissImagePreview: () -> Unit,
     onPickLocalMediaFile: () -> Unit,
     onClosePlayer: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -145,7 +134,6 @@ fun SkybleTubeApp(
     if (state.selectedTab != MainUiState.TAB_SEARCH &&
         !state.showSettings &&
         !state.showQualitySheet &&
-        state.previewImageItem == null &&
         state.activePlayer == null
     ) {
         BackHandler { onSelectTab(MainUiState.TAB_SEARCH) }
@@ -210,14 +198,6 @@ fun SkybleTubeApp(
                                 onPlaySearchItem = onPlaySearchItem,
                                 onOpenCurrentQualitySheet = onOpenCurrentQualitySheet
                             )
-                            MainUiState.TAB_STORIES -> WhatsAppStoriesScreen(
-                                statuses = state.whatsAppStatuses,
-                                hasAccess = state.hasWhatsAppAccess,
-                                onPickFolder = onPickWhatsAppFolder,
-                                onRefresh = onRefreshWhatsApp,
-                                onOpenItem = onOpenWhatsAppStatus,
-                                onSaveItem = onSaveWhatsAppStatus
-                            )
                             MainUiState.TAB_DOWNLOADS -> DownloadsScreen(
                                 subTab = state.downloadsSubTab,
                                 activeJobs = state.activeJobs,
@@ -261,50 +241,6 @@ fun SkybleTubeApp(
                     onToggleFilter = onSetQualityAudioFilter,
                     onDownload = onDownloadOption
                 )
-            }
-        }
-
-        state.previewImageItem?.let { img ->
-            Dialog(onDismissRequest = onDismissImagePreview) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = SkybleColors.Surface,
-                    border = BorderStroke(1.dp, SkybleColors.Line)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        AsyncImage(
-                            model = img.uri,
-                            contentDescription = img.name,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(0.75f)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            PillActionChip(
-                                text = "Save",
-                                backgroundColor = SkybleColors.Brand,
-                                textColor = Color.White,
-                                onClick = {
-                                    onSaveWhatsAppStatus(img)
-                                    onDismissImagePreview()
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            PillActionChip(
-                                text = "Close",
-                                backgroundColor = SkybleColors.SurfaceMuted,
-                                textColor = SkybleColors.Ink,
-                                onClick = onDismissImagePreview
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -397,7 +333,7 @@ private fun StudioTopBar(
                 }
             }
             Text(
-                text = "YouTube · Facebook · Instagram · WhatsApp · Player",
+                text = "YouTube · Facebook · Instagram · TikTok · Player",
                 fontSize = 11.sp,
                 color = SkybleColors.Muted,
                 maxLines = 1,
@@ -431,7 +367,6 @@ private fun BottomNavBar(
     ) {
         val navItems = listOf(
             Triple(MainUiState.TAB_SEARCH, "Search", Icons.Default.Search),
-            Triple(MainUiState.TAB_STORIES, "Stories", ImageVector.vectorResource(R.drawable.ic_photo_library)),
             Triple(MainUiState.TAB_DOWNLOADS, "Downloads", ImageVector.vectorResource(R.drawable.ic_download)),
             Triple(MainUiState.TAB_PLAYER, "Player", ImageVector.vectorResource(R.drawable.ic_play_circle))
         )
@@ -489,7 +424,6 @@ private fun SideNavRail(
     ) {
         val navItems = listOf(
             Triple(MainUiState.TAB_SEARCH, "Search", Icons.Default.Search),
-            Triple(MainUiState.TAB_STORIES, "Stories", ImageVector.vectorResource(R.drawable.ic_photo_library)),
             Triple(MainUiState.TAB_DOWNLOADS, "Downloads", ImageVector.vectorResource(R.drawable.ic_download)),
             Triple(MainUiState.TAB_PLAYER, "Player", ImageVector.vectorResource(R.drawable.ic_play_circle))
         )
@@ -1133,157 +1067,7 @@ fun QualityPickerSheetContent(
     }
 }
 
-// ------------------------------------------------------------ Screen 2: WhatsApp Stories
-
-@Composable
-private fun WhatsAppStoriesScreen(
-    statuses: List<WhatsAppStatusItem>,
-    hasAccess: Boolean,
-    onPickFolder: () -> Unit,
-    onRefresh: () -> Unit,
-    onOpenItem: (WhatsAppStatusItem) -> Unit,
-    onSaveItem: (WhatsAppStatusItem) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 720.dp)
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-    ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = SkybleColors.Surface,
-            border = BorderStroke(1.dp, SkybleColors.Line),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "WhatsApp Stories / Status",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = SkybleColors.Ink
-                    )
-                    Text(
-                        text = if (hasAccess) {
-                            "${statuses.size} stories found"
-                        } else {
-                            "Grant access to Android/media/com.whatsapp/.../.Statuses"
-                        },
-                        fontSize = 12.sp,
-                        color = SkybleColors.Muted
-                    )
-                }
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = SkybleColors.Muted)
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                PillActionChip(
-                    text = if (hasAccess) "Folder" else "Grant Access",
-                    backgroundColor = SkybleColors.Emerald,
-                    textColor = Color.White,
-                    onClick = onPickFolder
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        if (statuses.isEmpty()) {
-            StudioEmptyCard(
-                icon = ImageVector.vectorResource(R.drawable.ic_folder_open),
-                title = if (hasAccess) "No WhatsApp stories found" else "Select folder to view WhatsApp stories",
-                subtitle = "View a status in WhatsApp first, then tap 'Grant Access' and select the .Statuses folder."
-            )
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 156.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(statuses, key = { it.uri }) { item ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = SkybleColors.Surface,
-                        border = BorderStroke(1.dp, SkybleColors.Line)
-                    ) {
-                        Column {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(0.9f)
-                                    .background(SkybleColors.SurfaceElevated)
-                                    .clickable { onOpenItem(item) }
-                            ) {
-                                AsyncImage(
-                                    model = item.uri,
-                                    contentDescription = item.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                if (item.isVideo) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .align(Alignment.Center)
-                                            .clip(CircleShape)
-                                            .background(Color(0xAA0A0D14)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = "Play Story",
-                                            tint = Color.White
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    color = Color(0xBB0A0D14),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(8.dp)
-                                ) {
-                                    Text(
-                                        text = if (item.isVideo) "VIDEO" else "PHOTO",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = MuxerEngine.sizeText(item.sizeBytes),
-                                    fontSize = 11.sp,
-                                    color = SkybleColors.Muted
-                                )
-                                PillActionChip(
-                                    text = "Save",
-                                    backgroundColor = SkybleColors.EmeraldSoft,
-                                    textColor = SkybleColors.Emerald,
-                                    onClick = { onSaveItem(item) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ------------------------------------------------------------ Screen 3: Downloads
+// ------------------------------------------------------------ Screen 2: Downloads
 
 @Composable
 private fun DownloadsScreen(
@@ -1491,7 +1275,37 @@ private fun ActiveJobCard(
 
             if (!failed) {
                 Spacer(modifier = Modifier.height(10.dp))
-                if (job.total > 0L) {
+                val weightedPct = job.progressPercent.takeIf { it in 0..99 }
+                val isProcessingStage = job.message.startsWith("Encoding") ||
+                    job.message.startsWith("Muxing") ||
+                    job.message.startsWith("Preparing")
+                if (weightedPct != null) {
+                    val fraction = (weightedPct / 100f).coerceIn(0f, 0.99f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = SkybleColors.Brand,
+                        trackColor = SkybleColors.SurfaceMuted,
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val detailText = when {
+                        isProcessingStage && job.message.isNotEmpty() -> "$weightedPct% · ${job.message}"
+                        job.total > 0L -> {
+                            val shown = job.done.coerceAtMost(job.total)
+                            "$weightedPct% · ${MuxerEngine.sizeText(shown)} / ${MuxerEngine.sizeText(job.total)}"
+                        }
+                        job.done > 0L -> "$weightedPct% · ${MuxerEngine.sizeText(job.done)}"
+                        else -> "$weightedPct% · ${job.message.ifEmpty { "Working…" }}"
+                    }
+                    Text(
+                        text = detailText,
+                        fontSize = 12.sp,
+                        color = SkybleColors.Muted
+                    )
+                } else if (job.total > 0L) {
                     val shown = job.done.coerceAtMost(job.total)
                     val fraction = (shown.toFloat() / job.total.toFloat()).coerceIn(0f, 0.99f)
                     LinearProgressIndicator(

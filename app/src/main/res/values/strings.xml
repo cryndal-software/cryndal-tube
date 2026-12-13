@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cryndal Tube</string>
-    <string name="app_subtitle">YouTube · Facebook · Instagram · WhatsApp · Player</string>
+    <string name="app_subtitle">YouTube · Facebook · Instagram · TikTok · Player</string>
     <string name="settings_label">Settings</string>
     <string name="about_label">About</string>
     <string name="tab_search">Search</string>
-    <string name="tab_stories">Stories</string>
     <string name="tab_download">Downloads</string>
     <string name="tab_player">Player</string>
     <string name="tab_running">Active</string>

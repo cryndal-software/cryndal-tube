@@ -20,14 +20,12 @@ import com.skyble.tube.data.NpeResolver
 import com.skyble.tube.data.SettingsStore
 import com.skyble.tube.data.SocialExtractor
 import com.skyble.tube.data.TubeResolver
-import com.skyble.tube.data.WhatsAppStatusRepository
 import com.skyble.tube.model.DownloadJob
 import com.skyble.tube.model.MediaSource
 import com.skyble.tube.model.PlayerMediaItem
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.SearchVideoItem
 import com.skyble.tube.model.StreamOption
-import com.skyble.tube.model.WhatsAppStatusItem
 import com.skyble.tube.service.DownloadService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,9 +76,6 @@ data class MainUiState(
     val activeJobs: List<DownloadJob> = emptyList(),
     val failedJobs: List<DownloadJob> = emptyList(),
     val doneJobs: List<DownloadJob> = emptyList(),
-    val whatsAppStatuses: List<WhatsAppStatusItem> = emptyList(),
-    val hasWhatsAppAccess: Boolean = false,
-    val previewImageItem: WhatsAppStatusItem? = null,
     val activePlayer: ActivePlayerState? = null,
     val showSettings: Boolean = false,
     val settings: AppSettings = AppSettings(),
@@ -89,9 +84,8 @@ data class MainUiState(
 ) {
     companion object {
         const val TAB_SEARCH = 0
-        const val TAB_STORIES = 1
-        const val TAB_DOWNLOADS = 2
-        const val TAB_PLAYER = 3
+        const val TAB_DOWNLOADS = 1
+        const val TAB_PLAYER = 2
     }
 }
 
@@ -140,14 +134,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _events.tryEmit(UiEvent.ShowToast(msg))
             }
         }
-        refreshWhatsAppStatuses()
     }
 
     fun selectTab(tab: Int) {
         _uiState.update { it.copy(selectedTab = tab) }
-        if (tab == MainUiState.TAB_STORIES) {
-            refreshWhatsAppStatuses()
-        }
     }
 
     fun selectDownloadsSubTab(subTab: Int) {
@@ -573,74 +563,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closePlayer() {
         _uiState.update { it.copy(activePlayer = null) }
-    }
-
-    // ---- WhatsApp Stories ----
-
-    fun onWhatsAppFolderPicked(uri: Uri?) {
-        if (uri == null) return
-        WhatsAppStatusRepository.persistTreeUri(appContext, uri)
-        refreshWhatsAppStatuses()
-    }
-
-    fun refreshWhatsAppStatuses() {
-        viewModelScope.launch {
-            val (hasAccess, list) = withContext(Dispatchers.IO) {
-                val hasTree = WhatsAppStatusRepository.savedTreeUri(appContext) != null
-                val items = WhatsAppStatusRepository.loadStatuses(appContext)
-                (hasTree || items.isNotEmpty()) to items
-            }
-            _uiState.update {
-                it.copy(hasWhatsAppAccess = hasAccess, whatsAppStatuses = list)
-            }
-        }
-    }
-
-    fun openWhatsAppStatus(item: WhatsAppStatusItem) {
-        if (item.isVideo) {
-            val videos = _uiState.value.whatsAppStatuses.filter { it.isVideo }
-            val idx = videos.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
-            _uiState.update {
-                it.copy(
-                    activePlayer = ActivePlayerState(
-                        playlist = videos.map { st ->
-                            PlayerMediaItem(
-                                uri = st.uri,
-                                title = st.name,
-                                subtitle = "WhatsApp Story",
-                                isAudio = false
-                            )
-                        },
-                        initialIndex = idx
-                    )
-                )
-            }
-        } else {
-            _uiState.update { it.copy(previewImageItem = item) }
-        }
-    }
-
-    fun dismissImagePreview() {
-        _uiState.update { it.copy(previewImageItem = null) }
-    }
-
-    fun saveWhatsAppStatus(item: WhatsAppStatusItem) {
-        viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                WhatsAppStatusRepository.saveStatusToDownloads(appContext, item)
-            }
-            if (saved != null) {
-                DownloadCoordinator.recordSavedStatus(
-                    context = appContext,
-                    name = item.name,
-                    uri = saved,
-                    bytes = item.sizeBytes,
-                    isVideo = item.isVideo
-                )
-            } else {
-                _events.tryEmit(UiEvent.ShowToast("Failed to save story"))
-            }
-        }
     }
 
     // ---- Settings & About ----

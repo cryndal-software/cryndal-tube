@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.StrictMode
 import android.provider.MediaStore
 import com.skyble.tube.model.DownloadJob
-import com.skyble.tube.model.MediaSource
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.StreamOption
 import com.skyble.tube.service.DownloadService
@@ -147,13 +146,15 @@ object DownloadCoordinator {
                     total: Long,
                     stage: String,
                     speedText: String,
-                    threads: Int
+                    threads: Int,
+                    progressPercent: Int
                 ) {
                     val live = s.byId(running.id) ?: return
                     if (live.state == DownloadJob.STATE_CANCELLED) return
                     val updated = live.copy(
                         done = done,
                         total = if (total > 0) total else live.total,
+                        progressPercent = progressPercent,
                         message = stage,
                         speedText = speedText,
                         threadCount = threads,
@@ -173,6 +174,7 @@ object DownloadCoordinator {
                         name = name.ifEmpty { live.name },
                         done = bytes,
                         total = bytes,
+                        progressPercent = 100,
                         finished = System.currentTimeMillis(),
                         message = "",
                         speedText = ""
@@ -213,32 +215,10 @@ object DownloadCoordinator {
         tasks[running.id] = task
     }
 
-    fun recordSavedStatus(context: Context, name: String, uri: Uri, bytes: Long, isVideo: Boolean) {
-        val s = ensureStore(context)
-        s.add(
-            DownloadJob(
-                title = name,
-                quality = if (isVideo) "WhatsApp Story" else "Story Image",
-                name = name,
-                state = DownloadJob.STATE_DONE,
-                uri = uri.toString(),
-                done = bytes,
-                total = bytes,
-                created = System.currentTimeMillis(),
-                finished = System.currentTimeMillis(),
-                isAudio = false,
-                mimeType = if (isVideo) "video/mp4" else "image/jpeg",
-                sourceLabel = MediaSource.WHATSAPP.displayName
-            )
-        )
-        refreshLists()
-        _toasts.tryEmit("Story saved to ${SettingsStore.current().downloadFolderLabel}")
-    }
-
     fun cancelJob(context: Context, job: DownloadJob) {
         val s = ensureStore(context)
         s.save(job.copy(state = DownloadJob.STATE_CANCELLED, message = "Cancelled", speedText = ""))
-        tasks.remove(job.id)?.cancelled = true
+        tasks.remove(job.id)?.cancel()
         refreshLists()
     }
 
@@ -246,7 +226,7 @@ object DownloadCoordinator {
         val s = ensureStore(context)
         for (job in _activeJobs.value) {
             s.save(job.copy(state = DownloadJob.STATE_CANCELLED, message = "Cancelled", speedText = ""))
-            tasks.remove(job.id)?.cancelled = true
+            tasks.remove(job.id)?.cancel()
         }
         refreshLists()
     }
