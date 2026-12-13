@@ -2,10 +2,9 @@ package com.skyble.tube.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.grack.nanojson.JsonObject
-import com.grack.nanojson.JsonParser
-import com.grack.nanojson.JsonWriter
 import com.skyble.tube.model.DownloadJob
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -113,12 +112,10 @@ class JobStore(ctx: Context?) {
         }
         if (raw.isNullOrBlank()) return
         try {
-            val arr = JsonParser.array().from(raw)
-            for (i in 0 until arr.size) {
-                val item = arr[i]
-                if (item is JsonObject) {
-                    jobs.add(read(item))
-                }
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                jobs.add(read(item))
             }
         } catch (_: Throwable) {
             jobs.clear()
@@ -135,64 +132,57 @@ class JobStore(ctx: Context?) {
     }
 
     private fun write(): String {
-        val w = JsonWriter.string()
-        w.array()
+        val arr = JSONArray()
         for (j in jobs) {
-            w.`object`()
-            w.value("id", j.id)
-            w.value("title", j.title)
-            w.value("quality", j.quality)
-            w.value("name", j.name)
-            w.value("state", j.state)
-            w.value("videoId", j.videoId)
-            w.value("videoUrl", j.videoUrl)
-            w.value("audioUrl", j.audioUrl)
-            w.value("dmId", j.dmId)
-            w.value("uri", j.uri)
-            w.value("done", j.done)
-            w.value("total", j.total)
-            w.value("attempt", j.attempt)
-            w.value("created", j.created)
-            w.value("finished", j.finished)
-            w.value("message", j.message)
-            w.value("thumbnailUrl", j.thumbnailUrl)
-            w.value("isAudio", j.isAudio)
-            w.value("mimeType", j.mimeType)
-            w.value("sourceLabel", j.sourceLabel)
-            w.end()
+            val o = JSONObject().apply {
+                put("id", j.id)
+                put("title", j.title)
+                put("quality", j.quality)
+                put("name", j.name)
+                put("state", j.state)
+                put("videoId", j.videoId)
+                put("videoUrl", j.videoUrl)
+                put("audioUrl", j.audioUrl)
+                put("dmId", j.dmId)
+                put("uri", j.uri)
+                put("done", j.done)
+                put("total", j.total)
+                put("attempt", j.attempt)
+                put("created", j.created)
+                put("finished", j.finished)
+                put("message", j.message)
+                put("thumbnailUrl", j.thumbnailUrl)
+                put("isAudio", j.isAudio)
+                put("mimeType", j.mimeType)
+                put("sourceLabel", j.sourceLabel)
+            }
+            arr.put(o)
         }
-        w.end()
-        return w.done()
+        return arr.toString()
     }
 
-    private fun read(o: JsonObject): DownloadJob = DownloadJob(
-        id = str(o, "id"),
-        title = str(o, "title"),
-        quality = str(o, "quality"),
-        name = str(o, "name"),
-        state = str(o, "state"),
-        videoId = str(o, "videoId"),
-        videoUrl = str(o, "videoUrl"),
-        audioUrl = str(o, "audioUrl"),
-        dmId = num(o, "dmId"),
-        uri = str(o, "uri"),
-        done = num(o, "done"),
-        total = num(o, "total"),
-        attempt = num(o, "attempt").toInt(),
-        created = num(o, "created"),
-        finished = num(o, "finished"),
-        message = str(o, "message"),
-        thumbnailUrl = str(o, "thumbnailUrl"),
-        isAudio = bool(o, "isAudio"),
-        mimeType = str(o, "mimeType").ifEmpty { "video/mp4" },
-        sourceLabel = str(o, "sourceLabel")
+    private fun read(o: JSONObject): DownloadJob = DownloadJob(
+        id = o.optString("id", ""),
+        title = o.optString("title", ""),
+        quality = o.optString("quality", ""),
+        name = o.optString("name", ""),
+        state = o.optString("state", ""),
+        videoId = o.optString("videoId", ""),
+        videoUrl = o.optString("videoUrl", ""),
+        audioUrl = o.optString("audioUrl", ""),
+        dmId = o.optLong("dmId", 0L),
+        uri = o.optString("uri", ""),
+        done = o.optLong("done", 0L),
+        total = o.optLong("total", 0L),
+        attempt = o.optInt("attempt", 0),
+        created = o.optLong("created", 0L),
+        finished = o.optLong("finished", 0L),
+        message = o.optString("message", ""),
+        thumbnailUrl = o.optString("thumbnailUrl", ""),
+        isAudio = o.optBoolean("isAudio", false),
+        mimeType = o.optString("mimeType", "video/mp4").ifEmpty { "video/mp4" },
+        sourceLabel = o.optString("sourceLabel", "")
     )
-
-    private fun str(o: JsonObject, key: String): String = (o[key] as? String) ?: ""
-
-    private fun num(o: JsonObject, key: String): Long = (o[key] as? Number)?.toLong() ?: 0L
-
-    private fun bool(o: JsonObject, key: String): Boolean = (o[key] as? Boolean) ?: false
 
     private fun indexOf(id: String): Int = jobs.indexOfFirst { it.id == id }
 
@@ -222,7 +212,7 @@ class JobStore(ctx: Context?) {
         private const val KEY = "jobs"
         private const val MAX_JOBS = 200
         private const val MAX_NAME = 60
-        private const val FALLBACK_NAME = "skyble-media"
+        private const val FALLBACK_NAME = "cryndal-media"
 
         fun whenText(millis: Long): String {
             if (millis <= 0) return ""

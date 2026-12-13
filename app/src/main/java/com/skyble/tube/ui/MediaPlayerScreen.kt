@@ -38,28 +38,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.BrightnessHigh
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.RepeatOne
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -85,11 +65,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -438,9 +420,9 @@ fun MediaPlayerOverlay(
                         ) {
                             val msg = hudMessage ?: ""
                             if (msg.startsWith("Brightness")) {
-                                Icon(Icons.Default.BrightnessHigh, contentDescription = null, tint = SkybleColors.Amber)
+                                Icon(ImageVector.vectorResource(R.drawable.ic_brightness), contentDescription = null, tint = SkybleColors.Amber)
                             } else if (msg.startsWith("Volume")) {
-                                Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = SkybleColors.Sky)
+                                Icon(ImageVector.vectorResource(R.drawable.ic_volume_up), contentDescription = null, tint = SkybleColors.Sky)
                             }
                             Text(
                                 text = msg,
@@ -477,7 +459,7 @@ fun MediaPlayerOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Default.LockOpen, contentDescription = "Unlock", tint = Color.White)
+                                    Icon(ImageVector.vectorResource(R.drawable.ic_lock_open), contentDescription = "Unlock", tint = Color.White)
                                     Text("Unlock", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 }
                             }
@@ -537,7 +519,7 @@ fun MediaPlayerOverlay(
                                 }
                                 IconButton(onClick = { audioStudioMode = true }) {
                                     Icon(
-                                        imageVector = Icons.Default.Headphones,
+                                        imageVector = ImageVector.vectorResource(R.drawable.ic_headphones),
                                         contentDescription = "Audio Mode",
                                         tint = Color.White
                                     )
@@ -555,7 +537,7 @@ fun MediaPlayerOverlay(
                                         }
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.PictureInPictureAlt,
+                                            imageVector = ImageVector.vectorResource(R.drawable.ic_pip),
                                             contentDescription = "Picture in Picture",
                                             tint = Color.White
                                         )
@@ -582,7 +564,7 @@ fun MediaPlayerOverlay(
                                         enabled = currentIndex > 0
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.SkipPrevious,
+                                            imageVector = ImageVector.vectorResource(R.drawable.ic_skip_previous),
                                             contentDescription = "Previous",
                                             tint = if (currentIndex > 0) Color.White else Color.Gray,
                                             modifier = Modifier.size(34.dp)
@@ -596,7 +578,7 @@ fun MediaPlayerOverlay(
                                     }
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.FastRewind,
+                                        imageVector = ImageVector.vectorResource(R.drawable.ic_fast_rewind),
                                         contentDescription = "Rewind 10s",
                                         tint = Color.White,
                                         modifier = Modifier.size(36.dp)
@@ -614,7 +596,7 @@ fun MediaPlayerOverlay(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        imageVector = if (isPlaying) ImageVector.vectorResource(R.drawable.ic_pause) else Icons.Default.PlayArrow,
                                         contentDescription = if (isPlaying) "Pause" else "Play",
                                         tint = Color.White,
                                         modifier = Modifier.size(36.dp)
@@ -628,7 +610,7 @@ fun MediaPlayerOverlay(
                                     }
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.FastForward,
+                                        imageVector = ImageVector.vectorResource(R.drawable.ic_fast_forward),
                                         contentDescription = "Forward 10s",
                                         tint = Color.White,
                                         modifier = Modifier.size(36.dp)
@@ -640,7 +622,7 @@ fun MediaPlayerOverlay(
                                         enabled = currentIndex < playlist.lastIndex
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.SkipNext,
+                                            imageVector = ImageVector.vectorResource(R.drawable.ic_skip_next),
                                             contentDescription = "Next",
                                             tint = if (currentIndex < playlist.lastIndex) Color.White else Color.Gray,
                                             modifier = Modifier.size(34.dp)
@@ -702,7 +684,7 @@ fun MediaPlayerOverlay(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Box {
                                             PlayerPillChip(
-                                                icon = Icons.Default.Speed,
+                                                icon = ImageVector.vectorResource(R.drawable.ic_speed),
                                                 label = "${playbackSpeed}x",
                                                 onClick = { showSpeedMenu = true }
                                             )
@@ -723,7 +705,7 @@ fun MediaPlayerOverlay(
                                         }
 
                                         PlayerPillChip(
-                                            icon = Icons.Default.AspectRatio,
+                                            icon = ImageVector.vectorResource(R.drawable.ic_aspect_ratio),
                                             label = when (resizeMode) {
                                                 AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"
                                                 AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
@@ -739,7 +721,7 @@ fun MediaPlayerOverlay(
                                         )
 
                                         PlayerPillChip(
-                                            icon = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                            icon = if (repeatMode == Player.REPEAT_MODE_ONE) ImageVector.vectorResource(R.drawable.ic_repeat_one) else ImageVector.vectorResource(R.drawable.ic_repeat),
                                             label = if (repeatMode == Player.REPEAT_MODE_ONE) "Loop On" else "Loop",
                                             active = repeatMode == Player.REPEAT_MODE_ONE,
                                             onClick = {
@@ -757,7 +739,7 @@ fun MediaPlayerOverlay(
                                         modifier = Modifier.testTag("player_fullscreen_button")
                                     ) {
                                         Icon(
-                                            imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                            imageVector = if (isFullscreen) ImageVector.vectorResource(R.drawable.ic_fullscreen_exit) else ImageVector.vectorResource(R.drawable.ic_fullscreen),
                                             contentDescription = "Fullscreen",
                                             tint = Color.White
                                         )
@@ -806,7 +788,7 @@ private fun AudioStudioPlayerView(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF1B0912), SkybleColors.Bg, Color(0xFF06080D))
+                    listOf(SkybleColors.AudioBgTop, SkybleColors.Bg, SkybleColors.AudioBgBottom)
                 )
             )
             .statusBarsPadding()
@@ -830,7 +812,7 @@ private fun AudioStudioPlayerView(
                     )
                 }
                 Text(
-                    text = "Skyble Audio Studio",
+                    text = "Cryndal Audio Studio",
                     style = MaterialTheme.typography.titleMedium,
                     color = SkybleColors.Muted,
                     modifier = Modifier.weight(1f),
@@ -839,7 +821,7 @@ private fun AudioStudioPlayerView(
                 if (canSwitchToVideo) {
                     IconButton(onClick = onSwitchToVideo) {
                         Icon(
-                            imageVector = Icons.Default.Videocam,
+                            imageVector = ImageVector.vectorResource(R.drawable.ic_videocam),
                             contentDescription = "Switch to Video",
                             tint = SkybleColors.Ink
                         )
@@ -887,7 +869,7 @@ private fun AudioStudioPlayerView(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.MusicNote,
+                            imageVector = ImageVector.vectorResource(R.drawable.ic_music_note),
                             contentDescription = null,
                             tint = SkybleColors.BrandGlow,
                             modifier = Modifier.size(40.dp)
@@ -966,14 +948,14 @@ private fun AudioStudioPlayerView(
             ) {
                 IconButton(onClick = onToggleShuffle) {
                     Icon(
-                        imageVector = Icons.Default.Shuffle,
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_shuffle),
                         contentDescription = "Shuffle",
                         tint = if (shuffleEnabled) SkybleColors.Brand else SkybleColors.Muted
                     )
                 }
                 IconButton(onClick = onPrevious, enabled = hasPrev) {
                     Icon(
-                        imageVector = Icons.Default.SkipPrevious,
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_skip_previous),
                         contentDescription = "Previous",
                         tint = if (hasPrev) SkybleColors.Ink else SkybleColors.Subtle,
                         modifier = Modifier.size(34.dp)
@@ -991,7 +973,7 @@ private fun AudioStudioPlayerView(
                         CircularProgressIndicator(color = Color.White, modifier = Modifier.size(28.dp))
                     } else {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            imageVector = if (isPlaying) ImageVector.vectorResource(R.drawable.ic_pause) else Icons.Default.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
                             tint = Color.White,
                             modifier = Modifier.size(36.dp)
@@ -1000,7 +982,7 @@ private fun AudioStudioPlayerView(
                 }
                 IconButton(onClick = onNext, enabled = hasNext) {
                     Icon(
-                        imageVector = Icons.Default.SkipNext,
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_skip_next),
                         contentDescription = "Next",
                         tint = if (hasNext) SkybleColors.Ink else SkybleColors.Subtle,
                         modifier = Modifier.size(34.dp)
@@ -1008,7 +990,7 @@ private fun AudioStudioPlayerView(
                 }
                 IconButton(onClick = onCycleRepeat) {
                     Icon(
-                        imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) ImageVector.vectorResource(R.drawable.ic_repeat_one) else ImageVector.vectorResource(R.drawable.ic_repeat),
                         contentDescription = "Repeat",
                         tint = if (repeatMode != Player.REPEAT_MODE_OFF) SkybleColors.Brand else SkybleColors.Muted
                     )
@@ -1023,7 +1005,7 @@ private fun AudioStudioPlayerView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PlayerPillChip(
-                    icon = Icons.Default.Speed,
+                    icon = ImageVector.vectorResource(R.drawable.ic_speed),
                     label = "${playbackSpeed}x",
                     active = playbackSpeed != 1.0f,
                     onClick = onCycleSpeed
@@ -1031,7 +1013,7 @@ private fun AudioStudioPlayerView(
                 Spacer(modifier = Modifier.width(12.dp))
                 Box {
                     PlayerPillChip(
-                        icon = Icons.Default.Bedtime,
+                        icon = ImageVector.vectorResource(R.drawable.ic_bedtime),
                         label = if (sleepRemainingSec > 0) "${sleepRemainingSec / 60 + 1}m" else "Sleep Timer",
                         active = sleepRemainingSec > 0,
                         onClick = onToggleSleepMenu

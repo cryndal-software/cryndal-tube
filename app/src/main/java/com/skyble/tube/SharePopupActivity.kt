@@ -27,13 +27,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.skyble.tube.data.DownloadCoordinator
+import com.skyble.tube.data.SettingsStore
 import com.skyble.tube.data.SocialExtractor
 import com.skyble.tube.data.TubeResolver
 import com.skyble.tube.model.ResolutionResult
@@ -60,7 +61,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Floating translucent popup activity shown over Facebook, YouTube, Instagram, etc.
- * when the user taps Share -> Skyble Tube (ACTION_SEND or com.skyble.tube.DOWNLOAD).
+ * when the user taps Share -> Cryndal Tube (ACTION_SEND or com.skyble.tube.DOWNLOAD).
  */
 class SharePopupActivity : ComponentActivity() {
 
@@ -77,23 +78,24 @@ class SharePopupActivity : ComponentActivity() {
                 triggerDownload(opt, res)
             }
         } else {
-            Toast.makeText(this, "স্টোরেজের অনুমতি প্রয়োজন", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Storage permission is required", Toast.LENGTH_SHORT).show()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DownloadCoordinator.init(applicationContext)
+        val settings = SettingsStore.init(applicationContext)
 
         val sharedUrl = extractUrl(intent)
         if (sharedUrl.isNullOrBlank()) {
-            Toast.makeText(this, "সাপোর্টেড লিংক পাওয়া যায়নি", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No supported video link found", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
 
         setContent {
-            SkybleTubeTheme {
+            SkybleTubeTheme(themeMode = settings.themeMode) {
                 var loading by remember { mutableStateOf(true) }
                 var error by remember { mutableStateOf<String?>(null) }
                 var resolved by remember { mutableStateOf<ResolutionResult?>(null) }
@@ -111,7 +113,7 @@ class SharePopupActivity : ComponentActivity() {
                     }
                     loading = false
                     if (res == null || res.options.isEmpty()) {
-                        error = "এই লিংক থেকে ভিডিও বা অডিও পাওয়া যায়নি"
+                        error = "Could not extract video or audio from this link"
                     } else {
                         resolved = res
                     }
@@ -156,7 +158,7 @@ class SharePopupActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Cryndal Tube · কুইক ডাউনলোড",
+                                    text = "Cryndal Tube · Quick Download",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     color = SkybleColors.BrandGlow
@@ -164,7 +166,7 @@ class SharePopupActivity : ComponentActivity() {
                                 IconButton(onClick = { finish() }) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
-                                        contentDescription = "বন্ধ",
+                                        contentDescription = "Close",
                                         tint = SkybleColors.Muted
                                     )
                                 }
@@ -181,7 +183,7 @@ class SharePopupActivity : ComponentActivity() {
                                         CircularProgressIndicator(color = SkybleColors.Brand)
                                         Spacer(modifier = Modifier.height(12.dp))
                                         Text(
-                                            text = "ভিডিও ও অডিও ফরম্যাট আনা হচ্ছে…",
+                                            text = "Fetching video & audio formats…",
                                             fontSize = 13.sp,
                                             color = SkybleColors.Muted
                                         )
@@ -201,7 +203,7 @@ class SharePopupActivity : ComponentActivity() {
                                         )
                                         Spacer(modifier = Modifier.height(14.dp))
                                         PillActionChip(
-                                            text = "অ্যাপে খুলুন",
+                                            text = "Open in App",
                                             backgroundColor = SkybleColors.Brand,
                                             textColor = Color.White,
                                             onClick = {
@@ -221,6 +223,8 @@ class SharePopupActivity : ComponentActivity() {
                                     QualityPickerSheetContent(
                                         result = resolved!!,
                                         audioOnlyFilter = audioFilter,
+                                        threadCount = settings.effectiveThreadCount,
+                                        preferredAudioKbps = settings.preferredAudioKbps,
                                         onToggleFilter = { audioFilter = it },
                                         onDownload = { opt ->
                                             handleDownloadClick(opt, resolved!!)
@@ -257,7 +261,12 @@ class SharePopupActivity : ComponentActivity() {
             thumbnailUrl = res.thumbnailUrl,
             sourceLabel = res.source.displayName
         )
-        Toast.makeText(this, "ডাউনলোড শুরু হয়েছে · 4x থ্রেড", Toast.LENGTH_SHORT).show()
+        val threads = SettingsStore.current().effectiveThreadCount
+        Toast.makeText(
+            this,
+            if (threads > 1) "Download started · ${threads}x threads" else "Download started",
+            Toast.LENGTH_SHORT
+        ).show()
         finish()
     }
 

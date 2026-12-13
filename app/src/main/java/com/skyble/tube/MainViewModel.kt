@@ -12,9 +12,12 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.skyble.tube.data.AppSettings
+import com.skyble.tube.data.AppThemeMode
 import com.skyble.tube.data.AppUpdater
 import com.skyble.tube.data.DownloadCoordinator
 import com.skyble.tube.data.NpeResolver
+import com.skyble.tube.data.SettingsStore
 import com.skyble.tube.data.SocialExtractor
 import com.skyble.tube.data.TubeResolver
 import com.skyble.tube.data.WhatsAppStatusRepository
@@ -25,6 +28,7 @@ import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.SearchVideoItem
 import com.skyble.tube.model.StreamOption
 import com.skyble.tube.model.WhatsAppStatusItem
+import com.skyble.tube.service.DownloadService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -50,6 +54,7 @@ sealed interface UpdateCheckUiState {
 sealed interface UiEvent {
     data class ShowToast(val message: String) : UiEvent
     data object RequestWritePermission : UiEvent
+    data object RequestNotificationPermission : UiEvent
 }
 
 data class ActivePlayerState(
@@ -77,8 +82,9 @@ data class MainUiState(
     val hasWhatsAppAccess: Boolean = false,
     val previewImageItem: WhatsAppStatusItem? = null,
     val activePlayer: ActivePlayerState? = null,
-    val showAboutDialog: Boolean = false,
-    val appVersion: String = "2.0",
+    val showSettings: Boolean = false,
+    val settings: AppSettings = AppSettings(),
+    val appVersion: String = "2.1",
     val updateState: UpdateCheckUiState = UpdateCheckUiState.Idle
 ) {
     companion object {
@@ -94,7 +100,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext: Context = application.applicationContext
 
     private val _uiState = MutableStateFlow(
-        MainUiState(appVersion = AppUpdater.currentVersion(appContext))
+        MainUiState(
+            settings = SettingsStore.init(appContext),
+            appVersion = AppUpdater.currentVersion(appContext)
+        )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
@@ -108,6 +117,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         DownloadCoordinator.init(appContext)
+        viewModelScope.launch {
+            SettingsStore.settings.collect { prefs ->
+                _uiState.update { it.copy(settings = prefs) }
+            }
+        }
         viewModelScope.launch {
             combine(
                 DownloadCoordinator.activeJobs,
@@ -162,7 +176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pasteFromClipboard() {
         val text = readClipboard()
         if (text.isNullOrBlank()) {
-            _events.tryEmit(UiEvent.ShowToast("ক্লিপবোর্ডে কিছু নেই"))
+            _events.tryEmit(UiEvent.ShowToast("Clipboard is empty"))
             return
         }
         val link = TubeResolver.firstLink(text)
@@ -184,6 +198,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(DownloadService.EXTRA_OPEN_DOWNLOADS, false)) {
+            _uiState.update {
+                it.copy(
+                    selectedTab = MainUiState.TAB_DOWNLOADS,
+                    downloadsSubTab = 0,
+                    showSettings = false
+                )
+            }
+        }
+
         val action = intent.action
         val raw: String? = when {
             Intent.ACTION_SEND == action -> {
@@ -211,7 +235,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val raw = _uiState.value.queryInput.trim()
         if (raw.isEmpty()) {
             _uiState.update {
-                it.copy(statusText = "লিংক পেস্ট করুন অথবা ইউটিউবে সার্চ করুন", statusBad = true)
+                it.copy(statusText = "Paste a video link or search YouTube", statusBad = true)
             }
             return
         }
@@ -229,7 +253,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isBusy = true,
-                busyMessage = "ভিডিও ও অডিও ফরম্যাট আনা হচ্ছে…",
+                busyMessage = "Fetching video & audio formats…",
                 statusText = "",
                 statusBad = false,
                 resolvedMedia = null
@@ -237,12 +261,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         timeoutJob = viewModelScope.launch {
-            delay(25_000L)
+            delay(28_000L)
             if (token == requestToken && _uiState.value.isBusy) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        statusText = "সময় শেষ · আবার চেষ্টা করো",
+                        statusText = "Request timed out · Please try again",
                         statusBad = true
                     )
                 }
@@ -265,7 +289,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isBusy = false,
                         resolvedMedia = null,
-                        statusText = "এই লিংক থেকে ভিডিও পাওয়া যায়নি" + if (why.isEmpty()) "" else " · $why",
+                        statusText = "No playable video or audio found at this link" +
+                            if (why.isEmpty()) "" else " · $why",
                         statusBad = true
                     )
                 }
@@ -290,7 +315,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 isBusy = true,
-                busyMessage = "ইউটিউবে খোঁজা হচ্ছে…",
+                busyMessage = "Searching YouTube…",
                 statusText = "",
                 statusBad = false,
                 resolvedMedia = null
@@ -303,7 +328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        statusText = "সময় শেষ · আবার চেষ্টা করো",
+                        statusText = "Search timed out · Please try again",
                         statusBad = true
                     )
                 }
@@ -325,7 +350,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isBusy = false,
                         searchResults = emptyList(),
-                        statusText = "কোনো ভিডিও পাওয়া যায়নি",
+                        statusText = "No videos found for \"$query\"",
                         statusBad = true
                     )
                 }
@@ -334,7 +359,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isBusy = false,
                         searchResults = items,
-                        statusText = "\"$query\" এর ${items.size}টি ফলাফল",
+                        statusText = "${items.size} results for \"$query\"",
                         statusBad = false
                     )
                 }
@@ -345,7 +370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playYouTubeSearchItem(item: SearchVideoItem) {
         val token = ++requestToken
         _uiState.update {
-            it.copy(isBusy = true, busyMessage = "প্লেয়ারে চালু হচ্ছে…", statusText = "", statusBad = false)
+            it.copy(isBusy = true, busyMessage = "Opening in player…", statusText = "", statusBad = false)
         }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -356,7 +381,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: result?.options?.firstOrNull { !it.isAudioOnly }
             if (streamOpt == null) {
                 _uiState.update {
-                    it.copy(isBusy = false, statusText = "ভিডিও স্ট্রিম চালু করা যায়নি", statusBad = true)
+                    it.copy(isBusy = false, statusText = "Could not load video stream", statusBad = true)
                 }
                 return@launch
             }
@@ -404,10 +429,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingDownloadOption = option
             pendingDownloadResult = res
             _uiState.update {
-                it.copy(statusText = "স্টোরেজের অনুমতি দাও, তারপর আবার চাপো", statusBad = true)
+                it.copy(statusText = "Grant storage permission, then tap download again", statusBad = true)
             }
             _events.tryEmit(UiEvent.RequestWritePermission)
             return
+        }
+
+        if (_uiState.value.settings.showNotifications && !hasNotificationPermission()) {
+            _events.tryEmit(UiEvent.RequestNotificationPermission)
         }
 
         DownloadCoordinator.startDownload(
@@ -419,6 +448,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sourceLabel = res.source.displayName
         )
 
+        val threads = _uiState.value.settings.effectiveThreadCount
         _uiState.update {
             it.copy(
                 showQualitySheet = false,
@@ -426,7 +456,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 downloadsSubTab = 0
             )
         }
-        _events.tryEmit(UiEvent.ShowToast("ডাউনলোড শুরু হয়েছে · 4x থ্রেড"))
+        _events.tryEmit(
+            UiEvent.ShowToast(
+                if (threads > 1) "Download started · ${threads}x threads" else "Download started"
+            )
+        )
     }
 
     fun wantsWritePermission(): Boolean = Build.VERSION.SDK_INT <= 28
@@ -439,10 +473,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     fun onWritePermissionResult(granted: Boolean) {
         if (!granted) {
             _uiState.update {
-                it.copy(statusText = "অনুমতি ছাড়া ফাইল Downloads-এ রাখা যাবে না", statusBad = true)
+                it.copy(statusText = "Storage permission is required to save downloads", statusBad = true)
             }
             return
         }
@@ -451,6 +493,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingDownloadOption = null
         pendingDownloadResult = null
         startDownload(opt, res)
+    }
+
+    fun onNotificationPermissionResult(granted: Boolean) {
+        if (!granted) {
+            _events.tryEmit(UiEvent.ShowToast("Notification permission denied · Downloads will still run"))
+        }
     }
 
     fun cancelJob(job: DownloadJob) = DownloadCoordinator.cancelJob(appContext, job)
@@ -464,7 +512,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     selectedTab = MainUiState.TAB_SEARCH,
-                    statusText = "লিংকটা আর কাজ করছে না",
+                    statusText = "Stream link expired; please paste link again",
                     statusBad = true
                 )
             }
@@ -497,7 +545,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (playableItems.isEmpty()) {
-            _events.tryEmit(UiEvent.ShowToast("ফাইলটি প্লে করা যাচ্ছে না"))
+            _events.tryEmit(UiEvent.ShowToast("Unable to play this file"))
             return
         }
         _uiState.update {
@@ -590,21 +638,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isVideo = item.isVideo
                 )
             } else {
-                _events.tryEmit(UiEvent.ShowToast("স্টোরি সেভ করা যায়নি"))
+                _events.tryEmit(UiEvent.ShowToast("Failed to save story"))
             }
         }
     }
 
-    // ---- About & Update ----
+    // ---- Settings & About ----
 
-    fun openAbout() {
+    fun openSettings() {
         _uiState.update {
-            it.copy(showAboutDialog = true, updateState = UpdateCheckUiState.Idle)
+            it.copy(showSettings = true, updateState = UpdateCheckUiState.Idle)
         }
     }
 
-    fun dismissAbout() {
-        _uiState.update { it.copy(showAboutDialog = false) }
+    fun dismissSettings() {
+        _uiState.update { it.copy(showSettings = false) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        SettingsStore.setThemeMode(appContext, mode)
+    }
+
+    fun setMultiThreadEnabled(enabled: Boolean) {
+        SettingsStore.setMultiThreadEnabled(appContext, enabled)
+    }
+
+    fun setThreadCount(count: Int) {
+        SettingsStore.setThreadCount(appContext, count)
+    }
+
+    fun onDownloadFolderPicked(uri: Uri?) {
+        if (uri == null) return
+        SettingsStore.setDownloadFolder(appContext, uri)
+        _events.tryEmit(UiEvent.ShowToast("Download folder updated"))
+    }
+
+    fun resetDownloadFolder() {
+        SettingsStore.resetDownloadFolder(appContext)
+        _events.tryEmit(UiEvent.ShowToast("Reset to default Downloads folder"))
+    }
+
+    fun setShowNotifications(enabled: Boolean) {
+        SettingsStore.setShowNotifications(appContext, enabled)
+        if (enabled && !hasNotificationPermission()) {
+            _events.tryEmit(UiEvent.RequestNotificationPermission)
+        }
+    }
+
+    fun setPreferredAudioKbps(kbps: Int) {
+        SettingsStore.setPreferredAudioKbps(appContext, kbps)
     }
 
     fun checkForUpdates() {

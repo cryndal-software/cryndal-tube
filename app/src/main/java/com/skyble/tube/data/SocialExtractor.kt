@@ -3,29 +3,27 @@ package com.skyble.tube.data
 import com.skyble.tube.model.MediaSource
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.StreamOption
+import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.regex.Pattern
 
 /**
- * Extracts downloadable video & audio streams from Facebook, Instagram, TikTok, X/Twitter,
- * and general HTML5/OpenGraph web pages.
+ * Extracts downloadable video & audio streams from YouTube (via NewPipeExtractor v0.26.5 first,
+ * with InnerTube fallback), Facebook, Instagram, TikTok, X/Twitter, NewPipe-supported platforms,
+ * and general HTML5/OpenGraph web pages using OkHttp.
  */
 object SocialExtractor {
 
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private const val MOBILE_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     fun detectSource(url: String): MediaSource {
         val u = url.lowercase(Locale.US)
@@ -44,16 +42,16 @@ object SocialExtractor {
         return when (source) {
             MediaSource.YOUTUBE -> {
                 val id = TubeResolver.videoId(rawUrl)
-                val vr = TubeResolver.resolve(id)
                 val npe = NpeResolver.resolve(id)
+                val vr = TubeResolver.resolve(id)
                 when {
-                    vr.options.isNotEmpty() && npe.options.isNotEmpty() -> {
-                        val merged = ArrayList<StreamOption>(vr.options.size + npe.options.size)
+                    npe.options.isNotEmpty() && vr.options.isNotEmpty() -> {
+                        val merged = ArrayList<StreamOption>(npe.options.size + vr.options.size)
                         val seen = HashSet<String>()
-                        for (opt in vr.options) {
+                        for (opt in npe.options) {
                             if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
                         }
-                        for (opt in npe.options) {
+                        for (opt in vr.options) {
                             if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
                         }
                         npe.copy(
@@ -61,15 +59,15 @@ object SocialExtractor {
                             options = merged
                         )
                     }
-                    vr.options.isNotEmpty() -> vr
-                    else -> npe
+                    npe.options.isNotEmpty() -> npe
+                    else -> vr
                 }
             }
             MediaSource.FACEBOOK -> resolveFacebook(rawUrl)
             MediaSource.INSTAGRAM -> resolveInstagram(rawUrl)
             MediaSource.TIKTOK -> resolveTikTok(rawUrl)
             MediaSource.TWITTER -> resolveTwitter(rawUrl)
-            else -> resolveGenericWeb(rawUrl, source)
+            else -> NpeResolver.resolveSupportedServiceUrl(rawUrl) ?: resolveGenericWeb(rawUrl, source)
         }
     }
 
@@ -449,61 +447,34 @@ object SocialExtractor {
     }
 
     private fun followRedirects(url: String): String {
-        var current = url
-        for (i in 0 until 5) {
-            var cn: HttpURLConnection? = null
-            try {
-                cn = (URL(current).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 6000
-                    readTimeout = 6000
-                    instanceFollowRedirects = false
-                    requestMethod = "HEAD"
-                    setRequestProperty("User-Agent", MOBILE_UA)
-                }
-                val code = cn.responseCode
-                if (code in 300..399) {
-                    val loc = cn.getHeaderField("Location") ?: break
-                    current = URL(URL(current), loc).toString()
-                } else {
-                    break
-                }
-            } catch (_: Exception) {
-                break
-            } finally {
-                cn?.disconnect()
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", MOBILE_UA)
+                .build()
+            NetClient.apiClient.newCall(req).execute().use { resp ->
+                resp.request.url.toString()
             }
+        } catch (_: Exception) {
+            url
         }
-        return current
     }
 
     private fun fetchText(url: String, ua: String): String? {
-        var cn: HttpURLConnection? = null
         return try {
-            cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 10000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", ua)
-                setRequestProperty("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
-                setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", ua)
+                .header("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            NetClient.apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body?.string()
             }
-            val code = cn.responseCode
-            if (code !in 200..299) return null
-            val sb = StringBuilder()
-            BufferedReader(InputStreamReader(cn.inputStream, Charsets.UTF_8)).use { r ->
-                val buf = CharArray(16384)
-                while (true) {
-                    val n = r.read(buf)
-                    if (n <= 0) break
-                    sb.append(buf, 0, n)
-                    if (sb.length > 4_000_000) break
-                }
-            }
-            sb.toString()
         } catch (_: Exception) {
             null
-        } finally {
-            cn?.disconnect()
         }
     }
 }

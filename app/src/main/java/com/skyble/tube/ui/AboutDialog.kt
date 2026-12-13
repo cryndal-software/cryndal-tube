@@ -48,13 +48,13 @@ fun AboutDialog(
         title = {
             Column {
                 Text(
-                    text = stringResource(R.string.app_name),
+                    text = "Cryndal Tube",
                     style = MaterialTheme.typography.titleLarge,
                     color = SkybleColors.Ink
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "ভার্সন $appVersion",
+                    text = "by Cryndal Software · Version $appVersion",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SkybleColors.Muted
                 )
@@ -71,21 +71,15 @@ fun AboutDialog(
 
                 AboutLinkRow(
                     label = stringResource(R.string.about_website),
-                    value = "skyble.pages.dev",
+                    value = "cryndal.xyz",
                     tag = "about_link_website",
                     onClick = { AppUpdater.open(context, AppUpdater.SITE) }
                 )
                 AboutLinkRow(
-                    label = stringResource(R.string.about_email),
-                    value = AppUpdater.MAIL,
-                    tag = "about_link_email",
-                    onClick = { AppUpdater.open(context, "mailto:${AppUpdater.MAIL}") }
-                )
-                AboutLinkRow(
                     label = stringResource(R.string.about_github),
-                    value = "github.com/skyble-software",
+                    value = "cryndal-software/cryndal-tube",
                     tag = "about_link_github",
-                    onClick = { AppUpdater.open(context, AppUpdater.ORG) }
+                    onClick = { AppUpdater.open(context, AppUpdater.REPO) }
                 )
 
                 if (updateState !is UpdateCheckUiState.Idle) {
@@ -99,7 +93,7 @@ fun AboutDialog(
                         UpdateCheckUiState.UpToDate ->
                             stringResource(R.string.about_up_to_date) to SkybleColors.Emerald
                         is UpdateCheckUiState.Available ->
-                            "নতুন ভার্সন ${updateState.version} এসেছে।" to SkybleColors.Ink
+                            "New version ${updateState.version} is available." to SkybleColors.Ink
                     }
                     Text(
                         text = statusMsg,
@@ -181,7 +175,7 @@ private fun AboutLinkRow(
             text = label,
             fontSize = 13.sp,
             color = SkybleColors.Muted,
-            modifier = Modifier.width(76.dp)
+            modifier = Modifier.width(86.dp)
         )
         Text(
             text = value,

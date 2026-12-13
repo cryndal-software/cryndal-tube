@@ -4,6 +4,8 @@ import com.skyble.tube.model.MediaSource
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.SearchVideoItem
 import com.skyble.tube.model.StreamOption
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
@@ -11,31 +13,25 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamExtractor
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.Stream
+import org.schabi.newpipe.extractor.stream.StreamExtractor
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.VideoStream
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Locale
 
 /**
- * Resolves YouTube streams (up to 4K video + 320 kbps audio) and performs in-app YouTube search
- * using the bundled NewPipeExtractor.
+ * Resolves streams (up to 4K video + 320 kbps audio) and performs in-app YouTube search
+ * using NewPipeExtractor v0.26.5 backed by OkHttp 4.12 (HTTP/2 + CookieJar).
  */
 object NpeResolver {
 
-    private const val UA =
-        "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-
-    private const val CONNECT_TIMEOUT_MS = 15000
-    private const val READ_TIMEOUT_MS = 15000
+    private const val USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
 
     @Volatile
     var lastTitle: String = ""
@@ -48,83 +44,61 @@ object NpeResolver {
     @Volatile
     private var ready: Boolean = false
 
-    private class HttpDownloader : Downloader() {
+    private class OkHttpDownloader : Downloader() {
         @Throws(IOException::class, ReCaptchaException::class)
         override fun execute(request: Request): Response {
             val method = request.httpMethod()
-            if (method != "GET" && method != "HEAD" && method != "POST") {
-                throw UnsupportedOperationException("method not supported: $method")
+            val dataToSend = request.dataToSend()
+            val body = if (method == "POST" || method == "PUT") {
+                val contentType = request.headers()["Content-Type"]?.firstOrNull()
+                    ?: "application/json; charset=utf-8"
+                (dataToSend ?: ByteArray(0)).toRequestBody(contentType.toMediaTypeOrNull())
+            } else {
+                null
             }
-            var cn: HttpURLConnection? = null
-            try {
-                cn = (URL(request.url()).openConnection() as HttpURLConnection).apply {
-                    requestMethod = method
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", UA)
-                    setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+
+            val builder = okhttp3.Request.Builder()
+                .url(request.url())
+                .method(method, body)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept-Language", "en-US,en;q=0.9")
+
+            for ((headerName, headerValues) in request.headers()) {
+                if (headerName.equals("User-Agent", ignoreCase = true) && headerValues.isEmpty()) {
+                    continue
                 }
-                val headers = request.headers()
-                if (headers != null) {
-                    for ((key, values) in headers) {
-                        if (!values.isNullOrEmpty()) {
-                            cn.setRequestProperty(key, values[0])
-                        }
+                if (headerValues.size > 1) {
+                    builder.removeHeader(headerName)
+                    for (v in headerValues) {
+                        builder.addHeader(headerName, v)
                     }
+                } else if (headerValues.size == 1) {
+                    builder.header(headerName, headerValues[0])
                 }
-                val data = request.dataToSend()
-                if (data != null && data.isNotEmpty()) {
-                    cn.doOutput = true
-                    cn.outputStream.use { it.write(data) }
+            }
+
+            NetClient.apiClient.newCall(builder.build()).execute().use { resp ->
+                if (resp.code == 429) {
+                    throw ReCaptchaException("reCaptcha Challenge requested", request.url())
                 }
-                val code = cn.responseCode
-                val message = cn.responseMessage
-                if (code == 429) {
-                    throw ReCaptchaException("reCaptcha challenge requested", request.url())
-                }
-                val stream: InputStream? = try {
-                    if (code >= 400) cn.errorStream else cn.inputStream
-                } catch (_: IOException) {
-                    null
-                }
-                val body = if (stream == null) ByteArray(0) else readAll(stream)
-                val responseHeaders = LinkedHashMap<String, List<String>>()
-                for ((k, v) in cn.headerFields) {
-                    if (k != null && v != null) {
-                        responseHeaders[k] = v
-                    }
-                }
+                val responseBody = resp.body?.string() ?: ""
+                val latestUrl = resp.request.url.toString()
                 return Response(
-                    code,
-                    message,
-                    responseHeaders,
-                    String(body, Charsets.UTF_8),
-                    cn.url.toString()
+                    resp.code,
+                    resp.message,
+                    resp.headers.toMultimap(),
+                    responseBody,
+                    latestUrl
                 )
-            } finally {
-                cn?.disconnect()
             }
         }
-
-        private fun readAll(input: InputStream): ByteArray =
-            input.use { stream ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                while (true) {
-                    val n = stream.read(buf)
-                    if (n <= 0) break
-                    out.write(buf, 0, n)
-                }
-                out.toByteArray()
-            }
     }
 
     @Synchronized
     private fun ensureReady(): Boolean {
         if (ready) return true
         return try {
-            NewPipe.init(HttpDownloader())
+            NewPipe.init(OkHttpDownloader(), Localization.DEFAULT)
             ready = true
             lastError = ""
             true
@@ -183,7 +157,7 @@ object NpeResolver {
         var thumb = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
         var duration = 0L
 
-        try {
+        return try {
             val pageUrl = "https://www.youtube.com/watch?v=$videoId"
             val extractor = ServiceList.YouTube.getStreamExtractor(pageUrl) as YoutubeStreamExtractor
             extractor.fetchPage()
@@ -193,7 +167,7 @@ object NpeResolver {
             thumb = extractor.thumbnails.maxByOrNull { it.width }?.url ?: thumb
             duration = extractor.length.coerceAtLeast(0L)
             fillRows(extractor, rows)
-            return ResolutionResult(
+            ResolutionResult(
                 title = lastTitle,
                 options = sortAndTrim(rows),
                 author = author,
@@ -205,7 +179,7 @@ object NpeResolver {
             )
         } catch (t: Throwable) {
             lastError = describe(t)
-            return ResolutionResult(
+            ResolutionResult(
                 title = lastTitle,
                 options = emptyList(),
                 author = author,
@@ -218,13 +192,46 @@ object NpeResolver {
         }
     }
 
+    /**
+     * Resolves any non-YouTube service supported by NewPipeExtractor (SoundCloud, Bandcamp,
+     * PeerTube, MediaCCC) when pasted into Cryndal Tube.
+     */
+    fun resolveSupportedServiceUrl(url: String): ResolutionResult? {
+        if (!ensureReady()) return null
+        return try {
+            val service = NewPipe.getServiceByUrl(url) ?: return null
+            if (service.serviceId == ServiceList.YouTube.serviceId) return null
+            val extractor: StreamExtractor = service.getStreamExtractor(url)
+            extractor.fetchPage()
+            val rows = ArrayList<StreamOption>()
+            fillGenericRows(extractor, rows)
+            if (rows.isEmpty()) return null
+            ResolutionResult(
+                title = extractor.name ?: "Media",
+                options = sortAndTrim(rows),
+                author = extractor.uploaderName ?: "",
+                thumbnailUrl = extractor.thumbnails.maxByOrNull { it.width }?.url ?: "",
+                durationSeconds = extractor.length.coerceAtLeast(0L),
+                source = MediaSource.WEB,
+                pageUrl = url
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun fillRows(extractor: YoutubeStreamExtractor, out: MutableList<StreamOption>) {
+        fillGenericRows(extractor, out)
+    }
+
+    private fun fillGenericRows(extractor: StreamExtractor, out: MutableList<StreamOption>) {
         // 1. Progressive video + audio in a single MP4 (typically 360p)
         for (s in safeVideoStreams(extractor, onlyVideoOnly = false)) {
             val url = content(s)
             if (url.isEmpty()) continue
             if (s.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP) continue
-            if (s.format != MediaFormat.MPEG_4) continue
+            if (s.format != MediaFormat.MPEG_4 && s.format != MediaFormat.WEBM) continue
+            val isWebm = s.format == MediaFormat.WEBM
             out.add(
                 StreamOption(
                     url = url,
@@ -232,7 +239,8 @@ object NpeResolver {
                     sizeText = sizeText(size(s)),
                     audioUrl = "",
                     isAudioOnly = false,
-                    extension = "mp4"
+                    isWebM = isWebm,
+                    extension = if (isWebm) "webm" else "mp4"
                 )
             )
         }
@@ -240,6 +248,7 @@ object NpeResolver {
         // 2. Best M4A and WebM/Opus audio tracks
         val m4a = bestAudio(extractor, MediaFormat.M4A)
         val opus = bestAudio(extractor, MediaFormat.WEBMA_OPUS) ?: bestAudio(extractor, MediaFormat.WEBMA)
+        val mp3 = bestAudio(extractor, MediaFormat.MP3)
 
         // 3. Video-only streams from 480p up to 2160p (4K)
         val pickedVideos = bestVideoOnlyUpTo4K(extractor)
@@ -251,7 +260,6 @@ object NpeResolver {
             if (pairedAudio == null) continue
             val audioUrl = content(pairedAudio)
             if (audioUrl.isEmpty()) continue
-            val useWebmContainer = isWebmVideo
             val vSize = size(v)
             val aSize = size(pairedAudio)
             val total = if (vSize > 0 && aSize > 0) vSize + aSize else 0L
@@ -263,18 +271,17 @@ object NpeResolver {
                     sizeText = sizeText(total),
                     audioUrl = audioUrl,
                     isAudioOnly = false,
-                    isWebM = useWebmContainer,
-                    extension = if (useWebmContainer) "webm" else "mp4"
+                    isWebM = isWebmVideo,
+                    extension = if (isWebmVideo) "webm" else "mp4"
                 )
             )
         }
 
-        // 4. Audio-only download options (320 kbps AAC M4A + Original M4A + 128 kbps)
-        val bestAudioSource = m4a ?: opus
+        // 4. Audio-only download options (320 kbps AAC M4A + Original + 128 kbps)
+        val bestAudioSource = m4a ?: opus ?: mp3
         if (bestAudioSource != null) {
             val bestUrl = content(bestAudioSource)
             if (bestUrl.isNotEmpty()) {
-                val origBitrate = audioBitrate(bestAudioSource)
                 val baseSize = size(bestAudioSource)
                 out.add(
                     StreamOption(
@@ -313,10 +320,11 @@ object NpeResolver {
         }
     }
 
-    private fun bestVideoOnlyUpTo4K(extractor: YoutubeStreamExtractor): List<Stream> {
+    private fun bestVideoOnlyUpTo4K(extractor: StreamExtractor): List<Stream> {
         val targetHeights = setOf(2160, 1440, 1080, 720, 480)
         val perHeight = LinkedHashMap<Int, Stream>()
         for (s in safeVideoStreams(extractor, onlyVideoOnly = true)) {
+            if (s.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP) continue
             if (s.format != MediaFormat.MPEG_4 && s.format != MediaFormat.WEBM) continue
             if (content(s).isEmpty()) continue
             val h = normalizeHeight(height(s))
@@ -367,12 +375,13 @@ object NpeResolver {
         return null
     }
 
-    private fun bestAudio(extractor: YoutubeStreamExtractor, format: MediaFormat): AudioStream? {
+    private fun bestAudio(extractor: StreamExtractor, format: MediaFormat): AudioStream? {
         var best: AudioStream? = null
         var bestBitrate = -1L
         try {
             val audio: List<AudioStream> = extractor.audioStreams ?: return null
             for (a in audio) {
+                if (a.deliveryMethod != DeliveryMethod.PROGRESSIVE_HTTP) continue
                 if (a.format != format) continue
                 if (content(a).isEmpty()) continue
                 val bitrate = audioBitrate(a).toLong()
@@ -394,7 +403,7 @@ object NpeResolver {
         return if (value > 1000) value / 1000 else value
     }
 
-    private fun safeVideoStreams(extractor: YoutubeStreamExtractor, onlyVideoOnly: Boolean): List<Stream> {
+    private fun safeVideoStreams(extractor: StreamExtractor, onlyVideoOnly: Boolean): List<Stream> {
         val list = ArrayList<Stream>()
         try {
             val found = if (onlyVideoOnly) extractor.videoOnlyStreams else extractor.videoStreams

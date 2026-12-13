@@ -1,0 +1,164 @@
+package com.skyble.tube.data
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class AppThemeMode(val label: String) {
+    DARK("Dark Studio"),
+    LIGHT("Light Clean"),
+    SYSTEM("System Default")
+}
+
+data class AppSettings(
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val multiThreadEnabled: Boolean = true,
+    val threadCount: Int = 4,
+    val downloadFolderUri: String = "",
+    val downloadFolderLabel: String = "Downloads (Default)",
+    val showNotifications: Boolean = true,
+    val preferredAudioKbps: Int = 320
+) {
+    val effectiveThreadCount: Int
+        get() = if (multiThreadEnabled) threadCount.coerceIn(1, 8) else 1
+}
+
+/**
+ * Persists user preferences (Theme, Multi-thread download settings, Custom download folder,
+ * background notification toggle, and preferred audio bitrate) in SharedPreferences.
+ */
+object SettingsStore {
+
+    private const val PREFS = "cryndal_settings"
+    private const val KEY_THEME = "theme_mode"
+    private const val KEY_MULTI_THREAD = "multi_thread_enabled"
+    private const val KEY_THREAD_COUNT = "thread_count"
+    private const val KEY_FOLDER_URI = "download_folder_uri"
+    private const val KEY_FOLDER_LABEL = "download_folder_label"
+    private const val KEY_NOTIFICATIONS = "show_notifications"
+    private const val KEY_AUDIO_KBPS = "preferred_audio_kbps"
+
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    @Volatile
+    private var initialized = false
+
+    fun current(): AppSettings = _settings.value
+
+    @Synchronized
+    fun init(context: Context): AppSettings {
+        if (initialized) return _settings.value
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val themeStr = prefs.getString(KEY_THEME, AppThemeMode.DARK.name) ?: AppThemeMode.DARK.name
+        val theme = try {
+            AppThemeMode.valueOf(themeStr)
+        } catch (_: Exception) {
+            AppThemeMode.DARK
+        }
+        val loaded = AppSettings(
+            themeMode = theme,
+            multiThreadEnabled = prefs.getBoolean(KEY_MULTI_THREAD, true),
+            threadCount = prefs.getInt(KEY_THREAD_COUNT, 4).coerceIn(1, 8),
+            downloadFolderUri = prefs.getString(KEY_FOLDER_URI, "") ?: "",
+            downloadFolderLabel = prefs.getString(KEY_FOLDER_LABEL, "Downloads (Default)")
+                ?: "Downloads (Default)",
+            showNotifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
+            preferredAudioKbps = prefs.getInt(KEY_AUDIO_KBPS, 320)
+        )
+        _settings.value = loaded
+        initialized = true
+        return loaded
+    }
+
+    private fun save(context: Context, transform: (AppSettings) -> AppSettings) {
+        init(context)
+        val next = transform(_settings.value)
+        _settings.value = next
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME, next.themeMode.name)
+            .putBoolean(KEY_MULTI_THREAD, next.multiThreadEnabled)
+            .putInt(KEY_THREAD_COUNT, next.threadCount)
+            .putString(KEY_FOLDER_URI, next.downloadFolderUri)
+            .putString(KEY_FOLDER_LABEL, next.downloadFolderLabel)
+            .putBoolean(KEY_NOTIFICATIONS, next.showNotifications)
+            .putInt(KEY_AUDIO_KBPS, next.preferredAudioKbps)
+            .apply()
+    }
+
+    fun setThemeMode(context: Context, mode: AppThemeMode) {
+        save(context) { it.copy(themeMode = mode) }
+    }
+
+    fun setMultiThreadEnabled(context: Context, enabled: Boolean) {
+        save(context) { it.copy(multiThreadEnabled = enabled) }
+    }
+
+    fun setThreadCount(context: Context, count: Int) {
+        save(context) { it.copy(threadCount = count.coerceIn(1, 8)) }
+    }
+
+    fun setShowNotifications(context: Context, enabled: Boolean) {
+        save(context) { it.copy(showNotifications = enabled) }
+    }
+
+    fun setPreferredAudioKbps(context: Context, kbps: Int) {
+        save(context) { it.copy(preferredAudioKbps = kbps) }
+    }
+
+    fun setDownloadFolder(context: Context, uri: Uri) {
+        val appCtx = context.applicationContext
+        try {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            appCtx.contentResolver.takePersistableUriPermission(uri, takeFlags)
+        } catch (_: Exception) {
+        }
+        val docName = try {
+            DocumentFile.fromTreeUri(appCtx, uri)?.name
+        } catch (_: Exception) {
+            null
+        }
+        val friendlyLabel = docName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast(':')?.ifBlank { null }
+            ?: "Custom Folder"
+        save(appCtx) {
+            it.copy(
+                downloadFolderUri = uri.toString(),
+                downloadFolderLabel = friendlyLabel
+            )
+        }
+    }
+
+    fun resetDownloadFolder(context: Context) {
+        save(context) {
+            it.copy(
+                downloadFolderUri = "",
+                downloadFolderLabel = "Downloads (Default)"
+            )
+        }
+    }
+
+    fun buildFolderPickerIntent(): Intent {
+        return Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
+            if (Build.VERSION.SDK_INT >= 26) {
+                putExtra(
+                    DocumentsContract.EXTRA_INITIAL_URI,
+                    Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADownload")
+                )
+            }
+        }
+    }
+}

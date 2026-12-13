@@ -3,6 +3,7 @@ package com.skyble.tube
 import android.Manifest
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -12,9 +13,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.skyble.tube.data.AppThemeMode
+import com.skyble.tube.data.SettingsStore
 import com.skyble.tube.data.WhatsAppStatusRepository
 import com.skyble.tube.ui.SkybleTubeApp
 import com.skyble.tube.ui.theme.SkybleTubeTheme
@@ -29,11 +34,25 @@ class MainActivity : ComponentActivity() {
         viewModel.onWritePermissionResult(granted)
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.onNotificationPermissionResult(granted)
+    }
+
     private val whatsAppFolderLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK) {
             viewModel.onWhatsAppFolderPicked(result.data?.data)
+        }
+    }
+
+    private val downloadFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            viewModel.onDownloadFolderPicked(result.data?.data)
         }
     }
 
@@ -66,9 +85,30 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            SkybleTubeTheme {
-                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (uiState.settings.themeMode) {
+                AppThemeMode.DARK -> true
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.SYSTEM -> systemDark
+            }
 
+            SideEffect {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(0xFF121722.toInt())
+                    } else {
+                        SystemBarStyle.light(0xFFFFFFFF.toInt(), 0xFFE4E8F1.toInt())
+                    }
+                )
+            }
+
+            SkybleTubeTheme(themeMode = uiState.settings.themeMode) {
                 LaunchedEffect(Unit) {
                     viewModel.events.collect { event ->
                         when (event) {
@@ -78,6 +118,11 @@ class MainActivity : ComponentActivity() {
                             UiEvent.RequestWritePermission -> {
                                 if (viewModel.wantsWritePermission()) {
                                     writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                }
+                            }
+                            UiEvent.RequestNotificationPermission -> {
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
                             }
                         }
@@ -116,8 +161,17 @@ class MainActivity : ComponentActivity() {
                         openLocalMediaLauncher.launch(arrayOf("video/*", "audio/*"))
                     },
                     onClosePlayer = viewModel::closePlayer,
-                    onOpenAbout = viewModel::openAbout,
-                    onDismissAbout = viewModel::dismissAbout,
+                    onOpenSettings = viewModel::openSettings,
+                    onDismissSettings = viewModel::dismissSettings,
+                    onSelectTheme = viewModel::setThemeMode,
+                    onToggleMultiThread = viewModel::setMultiThreadEnabled,
+                    onSelectThreadCount = viewModel::setThreadCount,
+                    onPickDownloadFolder = {
+                        downloadFolderLauncher.launch(SettingsStore.buildFolderPickerIntent())
+                    },
+                    onResetDownloadFolder = viewModel::resetDownloadFolder,
+                    onToggleNotifications = viewModel::setShowNotifications,
+                    onSelectAudioBitrate = viewModel::setPreferredAudioKbps,
                     onCheckUpdates = viewModel::checkForUpdates
                 )
             }

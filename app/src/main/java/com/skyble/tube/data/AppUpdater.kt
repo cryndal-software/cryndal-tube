@@ -3,9 +3,7 @@ package com.skyble.tube.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.Request
 import java.util.Locale
 import java.util.regex.Pattern
 
@@ -16,27 +14,26 @@ data class UpdateCheckResult(
 )
 
 /**
- * Checks GitHub releases for newer Skyble Tube versions without using rate-limited APIs.
+ * Checks GitHub releases for newer Cryndal Tube versions.
  */
 object AppUpdater {
 
-    const val REPO = "https://github.com/skyble-software/skyble-tube"
+    const val REPO = "https://github.com/cryndal-software/cryndal-tube"
     const val RELEASES = "$REPO/releases/latest"
-    const val SITE = "https://skyble.pages.dev"
-    const val MAIL = "skyblesoftware@gmail.com"
-    const val ORG = "https://github.com/skyble-software"
+    const val SITE = "https://cryndal.xyz"
+    const val ORG = "https://github.com/cryndal-software"
 
     private const val ATOM = "$REPO/releases.atom"
-    private const val UA = "Mozilla/5.0 (Linux; Android 13) SkybleTube"
+    private const val UA = "Mozilla/5.0 (Linux; Android 13) CryndalTube"
 
     private val TAG = Pattern.compile("releases/tag/([A-Za-z0-9._-]+)")
     private val APK_LINK = Pattern.compile("href=\"([^\"]+\\.apk)\"", Pattern.CASE_INSENSITIVE)
 
     fun currentVersion(c: Context): String {
         return try {
-            c.packageManager.getPackageInfo(c.packageName, 0).versionName ?: "0"
+            c.packageManager.getPackageInfo(c.packageName, 0).versionName ?: "2.1"
         } catch (_: Exception) {
-            "0"
+            "2.1"
         }
     }
 
@@ -61,32 +58,17 @@ object AppUpdater {
     }
 
     private fun tagFromRedirect(): String? {
-        var cn: HttpURLConnection? = null
-        try {
-            var url = RELEASES
-            for (i in 0 until 6) {
-                cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10000
-                    readTimeout = 10000
-                    instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", UA)
-                }
-                val code = cn.responseCode
-                if (code in 300..399) {
-                    val loc = cn.getHeaderField("Location")
-                    cn.disconnect()
-                    cn = null
-                    if (loc == null) return null
-                    url = URL(URL(url), loc).toString()
-                    continue
-                }
-                return if (code == 200) firstTag(url) else null
+        return try {
+            val req = Request.Builder()
+                .url(RELEASES)
+                .header("User-Agent", UA)
+                .build()
+            NetClient.apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                firstTag(resp.request.url.toString())
             }
-            return null
         } catch (_: Exception) {
-            return null
-        } finally {
-            cn?.disconnect()
+            null
         }
     }
 
@@ -105,7 +87,9 @@ object AppUpdater {
         val m = APK_LINK.matcher(body)
         while (m.find()) {
             var href = m.group(1) ?: continue
-            if (!href.lowercase(Locale.US).contains("tube")) continue
+            if (!href.lowercase(Locale.US).contains("tube") &&
+                !href.lowercase(Locale.US).contains("cryndal")
+            ) continue
             if (href.startsWith("/")) href = "https://github.com$href"
             return href
         }
@@ -113,42 +97,17 @@ object AppUpdater {
     }
 
     private fun get(url: String): String? {
-        var cn: HttpURLConnection? = null
-        try {
-            var u = url
-            for (i in 0 until 6) {
-                cn = (URL(u).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 10000
-                    readTimeout = 15000
-                    instanceFollowRedirects = false
-                    setRequestProperty("User-Agent", UA)
-                }
-                val code = cn.responseCode
-                if (code in 300..399) {
-                    val loc = cn.getHeaderField("Location")
-                    cn.disconnect()
-                    cn = null
-                    if (loc == null) return null
-                    u = URL(URL(u), loc).toString()
-                    continue
-                }
-                if (code != 200) return null
-                cn.inputStream.use { input ->
-                    val bos = ByteArrayOutputStream()
-                    val buf = ByteArray(8192)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        bos.write(buf, 0, n)
-                    }
-                    return bos.toString("UTF-8")
-                }
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .build()
+            NetClient.apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body?.string()
             }
-            return null
         } catch (_: Exception) {
-            return null
-        } finally {
-            cn?.disconnect()
+            null
         }
     }
 

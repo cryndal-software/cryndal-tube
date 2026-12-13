@@ -11,6 +11,7 @@ import com.skyble.tube.model.DownloadJob
 import com.skyble.tube.model.MediaSource
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.StreamOption
+import com.skyble.tube.service.DownloadService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,7 +27,8 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Shared application-scoped download coordinator used by both MainViewModel and SharePopupActivity.
+ * Shared application-scoped download coordinator used by MainViewModel, SharePopupActivity,
+ * and DownloadService.
  */
 object DownloadCoordinator {
 
@@ -52,6 +54,7 @@ object DownloadCoordinator {
 
     @Synchronized
     fun init(context: Context): JobStore {
+        SettingsStore.init(context)
         val existing = store
         if (existing != null) return existing
         val created = JobStore(context.applicationContext)
@@ -87,6 +90,7 @@ object DownloadCoordinator {
             "webm" -> "video/webm"
             else -> "video/mp4"
         }
+        val threads = SettingsStore.init(context).effectiveThreadCount
 
         val created = s.add(
             DownloadJob(
@@ -99,11 +103,11 @@ object DownloadCoordinator {
                 audioUrl = option.audioUrl,
                 total = parseSize(option.sizeText),
                 created = System.currentTimeMillis(),
-                message = "শুরু হচ্ছে",
+                message = "Queued",
                 thumbnailUrl = thumbnailUrl,
                 isAudio = option.isAudioOnly,
                 mimeType = mime,
-                threadCount = 4,
+                threadCount = threads,
                 sourceLabel = sourceLabel,
                 needsAudioExtraction = option.needsAudioExtraction,
                 targetAudioBitrate = option.targetAudioBitrate,
@@ -112,6 +116,7 @@ object DownloadCoordinator {
         )
         runMuxerJob(context.applicationContext, created)
         refreshLists()
+        DownloadService.start(context.applicationContext)
         return created
     }
 
@@ -119,7 +124,7 @@ object DownloadCoordinator {
         val s = ensureStore(appCtx)
         val running = initialJob.copy(
             state = DownloadJob.STATE_RUNNING,
-            message = "শুরু হয়েছে"
+            message = "Starting"
         )
         s.save(running)
         refreshLists()
@@ -174,20 +179,34 @@ object DownloadCoordinator {
                     )
                     s.save(updated, persistToDisk = true)
                     refreshLists()
-                    _toasts.tryEmit("ডাউনলোড সম্পন্ন · Downloads")
+                    val folderLabel = SettingsStore.current().downloadFolderLabel
+                    _toasts.tryEmit("Saved to $folderLabel")
+                    DownloadService.notifyCompletion(
+                        context = appCtx,
+                        title = updated.title.ifEmpty { updated.name },
+                        success = true,
+                        detail = MuxerEngine.sizeText(bytes)
+                    )
                 }
 
                 override fun fail(message: String) {
                     val live = s.byId(running.id)
                     tasks.remove(running.id)
                     if (live == null || live.state == DownloadJob.STATE_CANCELLED) return
+                    val err = message.ifEmpty { "Failed" }
                     val updated = live.copy(
                         state = DownloadJob.STATE_FAILED,
-                        message = message.ifEmpty { "ব্যর্থ" },
+                        message = err,
                         speedText = ""
                     )
                     s.save(updated, persistToDisk = true)
                     refreshLists()
+                    DownloadService.notifyCompletion(
+                        context = appCtx,
+                        title = updated.title.ifEmpty { updated.name },
+                        success = false,
+                        detail = err
+                    )
                 }
             }
         )
@@ -213,13 +232,22 @@ object DownloadCoordinator {
             )
         )
         refreshLists()
-        _toasts.tryEmit("স্টোরি সেভ হয়েছে · Downloads")
+        _toasts.tryEmit("Story saved to ${SettingsStore.current().downloadFolderLabel}")
     }
 
     fun cancelJob(context: Context, job: DownloadJob) {
         val s = ensureStore(context)
-        s.save(job.copy(state = DownloadJob.STATE_CANCELLED, message = "বাতিল", speedText = ""))
+        s.save(job.copy(state = DownloadJob.STATE_CANCELLED, message = "Cancelled", speedText = ""))
         tasks.remove(job.id)?.cancelled = true
+        refreshLists()
+    }
+
+    fun cancelAll(context: Context) {
+        val s = ensureStore(context)
+        for (job in _activeJobs.value) {
+            s.save(job.copy(state = DownloadJob.STATE_CANCELLED, message = "Cancelled", speedText = ""))
+            tasks.remove(job.id)?.cancelled = true
+        }
         refreshLists()
     }
 
@@ -236,10 +264,10 @@ object DownloadCoordinator {
     fun retryJob(context: Context, job: DownloadJob, onUnavailable: () -> Unit) {
         val id = job.videoId
         if (id.length != 11) {
-            _toasts.tryEmit("লিংকটা আর নেই, আবার লিংক দাও")
+            _toasts.tryEmit("Original link unavailable; please paste link again")
             return
         }
-        _toasts.tryEmit("লিংক আবার খোঁজা হচ্ছে…")
+        _toasts.tryEmit("Refreshing stream link…")
         scope.launch {
             val res: ResolutionResult? = withContext(Dispatchers.IO) {
                 try {
@@ -269,20 +297,20 @@ object DownloadCoordinator {
     }
 
     fun resolvePlayableUri(context: Context, job: DownloadJob): Uri? {
-        namedUri(context, job.name)?.let { return it }
         if (job.uri.isNotEmpty()) {
             try {
                 return Uri.parse(job.uri)
             } catch (_: Exception) {
             }
         }
+        namedUri(context, job.name)?.let { return it }
         return null
     }
 
     fun openExternal(context: Context, job: DownloadJob) {
         val uri = resolvePlayableUri(context, job)
         if (uri == null) {
-            _toasts.tryEmit("ফাইলটা Downloads ফোল্ডারে আছে")
+            _toasts.tryEmit("File saved in ${SettingsStore.current().downloadFolderLabel}")
             return
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -298,7 +326,7 @@ object DownloadCoordinator {
         try {
             context.startActivity(intent)
         } catch (_: Exception) {
-            _toasts.tryEmit("চালানোর জন্য কোনো অ্যাপ নেই")
+            _toasts.tryEmit("No external player app installed")
         }
     }
 
@@ -327,10 +355,8 @@ object DownloadCoordinator {
 
     private fun reconcile(s: JobStore) {
         for (job in s.byState(DownloadJob.STATE_QUEUED, DownloadJob.STATE_RUNNING)) {
-            if (job.state == DownloadJob.STATE_RUNNING || job.state == DownloadJob.STATE_QUEUED) {
-                if (!tasks.containsKey(job.id)) {
-                    s.save(job.copy(state = DownloadJob.STATE_FAILED, message = "অ্যাপ বন্ধ হয়ে গিয়েছিল"))
-                }
+            if (!tasks.containsKey(job.id)) {
+                s.save(job.copy(state = DownloadJob.STATE_FAILED, message = "Interrupted when app closed"))
             }
         }
     }

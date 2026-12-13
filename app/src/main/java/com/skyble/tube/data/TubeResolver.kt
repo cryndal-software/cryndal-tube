@@ -3,20 +3,19 @@ package com.skyble.tube.data
 import com.skyble.tube.model.MediaSource
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.StreamOption
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.regex.Pattern
 
 /**
- * Fallback YouTube resolver via InnerTube player API, Piped, and Invidious front-ends
- * supporting up to 4K (2160p) video and 320 kbps audio options.
+ * Secondary YouTube InnerTube / Piped / Invidious resolver powered by OkHttp 4.12
+ * used as fallback alongside NewPipeExtractor v0.26.5.
  */
 object TubeResolver {
 
@@ -27,20 +26,18 @@ object TubeResolver {
     ).concatToString()
 
     const val ANDROID_UA =
-        "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
+        "com.google.android.youtube/20.14.43 (Linux; U; Android 14) gzip"
     const val VR_UA =
-        "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; " +
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12; en_US; " +
             "Quest 3 Build/SQ3A.220605.009.A1) gzip"
     const val TS_UA =
         "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
     const val IOS_UA =
-        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)"
+        "com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)"
 
     private val HOSTS = arrayOf(
         "https://api.piped.private.coffee",
-        "https://pipedapi.adminforge.de",
         "https://pipedapi.kavin.rocks",
-        "https://pipedapi.reallyaweso.me",
         "https://pipedapi.drgns.space"
     )
 
@@ -56,6 +53,7 @@ object TubeResolver {
     private val V_PARAM = Pattern.compile("[?&]v=([A-Za-z0-9_-]{11})")
     private val SHORTS = Pattern.compile("/(?:shorts|embed|live|v)/([A-Za-z0-9_-]{11})")
     private val BARE = Pattern.compile("^[A-Za-z0-9_-]{11}$")
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
     @Volatile
     var lastError: String = ""
@@ -76,12 +74,13 @@ object TubeResolver {
     }
 
     fun friendlyError(): String {
+        val npeErr = NpeResolver.lastError.lowercase(Locale.US)
         val e = lastError.lowercase(Locale.US)
-        if (e.contains("bot") || e.contains("sign in")) {
-            return "YouTube asked for a robot check. Try again later or on another network."
+        if (e.contains("bot") || e.contains("sign in") || npeErr.contains("bot") || npeErr.contains("sign in")) {
+            return "YouTube requested a verification check. Try again shortly or switch networks."
         }
-        if (e.isEmpty()) return ""
-        return "YouTube will not hand this video to another app. That happens with some music and licensed videos."
+        if (e.isEmpty() && npeErr.isEmpty()) return ""
+        return "Could not extract playable streams for this video. Some age-restricted or DRM-protected videos are restricted."
     }
 
     fun isYouTube(url: String?): Boolean {
@@ -172,19 +171,15 @@ object TubeResolver {
         )
     }
 
-    /**
-     * Collects stream lists from independent YouTube InnerTube clients (ANDROID_VR, IOS,
-     * ANDROID_TESTSUITE, ANDROID) so download recovery can switch clients cleanly on HTTP 403/404.
-     */
     fun resolveAllCandidateLists(id: String?): List<List<StreamOption>> {
         if (id == null || id.length != 11) return emptyList()
         val lists = ArrayList<List<StreamOption>>(4)
         val vd = visitorData()
         val clients = arrayOf(
-            arrayOf(vrClient(vd), "28", "1.61.48", VR_UA),
-            arrayOf(iosClient(vd), "5", "20.10.4", IOS_UA),
+            arrayOf(vrClient(vd), "28", "1.65.10", VR_UA),
+            arrayOf(iosClient(vd), "5", "20.11.6", IOS_UA),
             arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
-            arrayOf(androidClient(vd), "3", "20.10.38", ANDROID_UA)
+            arrayOf(androidClient(vd), "3", "20.14.43", ANDROID_UA)
         )
         for (c in clients) {
             try {
@@ -199,10 +194,10 @@ object TubeResolver {
     fun resolveFrontendFallback(id: String?): List<StreamOption> {
         if (id == null || id.length != 11) return emptyList()
         val out = ArrayList<StreamOption>()
-        for (host in HOSTS.take(2)) {
+        for (host in HOSTS) {
             if (tryPiped(host, id, out)) return out
         }
-        for (host in INV_HOSTS.take(2)) {
+        for (host in INV_HOSTS) {
             if (tryInvidious(host, id, out)) return out
         }
         return out
@@ -214,22 +209,22 @@ object TubeResolver {
     }
 
     private fun androidClient(visitor: String?): String =
-        "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.10.38\"," +
+        "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.14.43\"," +
             "\"androidSdkVersion\":34,\"osName\":\"Android\",\"osVersion\":\"14\"," +
             "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
             (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
     private fun vrClient(visitor: String?): String =
-        "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.61.48\"," +
+        "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.65.10\"," +
             "\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\"," +
             "\"osName\":\"Android\",\"osVersion\":\"12\",\"androidSdkVersion\":32," +
             "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
             (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
     private fun iosClient(visitor: String?): String =
-        "{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\"," +
+        "{\"clientName\":\"IOS\",\"clientVersion\":\"20.11.6\"," +
             "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\"," +
-            "\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\"," +
+            "\"osName\":\"iPhone\",\"osVersion\":\"18.4.0.22E240\"," +
             "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
             (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
@@ -242,10 +237,10 @@ object TubeResolver {
     private fun innertube(id: String, out: MutableList<StreamOption>): Boolean {
         val vd = visitorData()
         val clients = arrayOf(
-            arrayOf(vrClient(vd), "28", "1.61.48", VR_UA),
-            arrayOf(iosClient(vd), "5", "20.10.4", IOS_UA),
+            arrayOf(vrClient(vd), "28", "1.65.10", VR_UA),
+            arrayOf(iosClient(vd), "5", "20.11.6", IOS_UA),
             arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
-            arrayOf(androidClient(vd), "3", "20.10.38", ANDROID_UA)
+            arrayOf(androidClient(vd), "3", "20.14.43", ANDROID_UA)
         )
         for (c in clients) {
             val got = player(id, c[0], c[1], c[2], c[3])
@@ -264,7 +259,7 @@ object TubeResolver {
             "{\"context\":{\"client\":${vrClient(null)}}}",
             VR_UA,
             "28",
-            "1.61.48"
+            "1.65.10"
         ) ?: return null
         try {
             val o = JSONObject(resp)
@@ -377,7 +372,6 @@ object TubeResolver {
                     val pairedAudio = if (isWebm) opusAudio else m4aAudio
                     if (pairedAudio == null) continue
                     val audioLen = if (isWebm) opusAudioLen else m4aAudioLen
-                    val useWebmContainer = isWebm
                     val score = when {
                         isMp4 && mime.contains("avc1") -> 30
                         isWebm && mime.contains("vp9") -> 20
@@ -388,14 +382,17 @@ object TubeResolver {
                     val normH = normalizeHeight(parsedHeight)
                     val existing = perHeight[normH]
                     if (existing == null || score > existing.first) {
-                        val niceLabel = formatQualityLabel(normH, if (label.isEmpty()) "${normH}p" else cleanQuality(label))
+                        val niceLabel = formatQualityLabel(
+                            normH,
+                            if (label.isEmpty()) "${normH}p" else cleanQuality(label)
+                        )
                         perHeight[normH] = score to StreamOption(
                             url = u,
                             quality = niceLabel,
                             sizeText = sizeText(if (len > 0 && audioLen > 0) len + audioLen else 0L),
                             audioUrl = pairedAudio,
-                            isWebM = useWebmContainer,
-                            extension = if (useWebmContainer) "webm" else "mp4"
+                            isWebM = isWebm,
+                            extension = if (isWebm) "webm" else "mp4"
                         )
                     }
                 }
@@ -474,37 +471,22 @@ object TubeResolver {
         clientName: String,
         clientVersion: String
     ): String? {
-        var cn: HttpURLConnection? = null
         return try {
-            cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 8000
-                requestMethod = "POST"
-                doOutput = true
-                instanceFollowRedirects = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", ua)
-                setRequestProperty("X-YouTube-Client-Name", clientName)
-                setRequestProperty("X-YouTube-Client-Version", clientVersion)
+            val req = Request.Builder()
+                .url(url)
+                .post(body.toRequestBody(JSON_MEDIA))
+                .header("Content-Type", "application/json")
+                .header("User-Agent", ua)
+                .header("X-YouTube-Client-Name", clientName)
+                .header("X-YouTube-Client-Version", clientVersion)
+                .build()
+            NetClient.apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val str = resp.body?.string()
+                if (str.isNullOrEmpty()) null else str
             }
-            cn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = cn.responseCode
-            if (code !in 200..299) return null
-            val sb = StringBuilder()
-            BufferedReader(InputStreamReader(cn.inputStream, Charsets.UTF_8)).use { r ->
-                val buf = CharArray(16384)
-                while (true) {
-                    val n = r.read(buf)
-                    if (n <= 0) break
-                    sb.append(buf, 0, n)
-                    if (sb.length > 8_000_000) break
-                }
-            }
-            if (sb.isEmpty()) null else sb.toString()
         } catch (_: Exception) {
             null
-        } finally {
-            cn?.disconnect()
         }
     }
 
@@ -686,30 +668,19 @@ object TubeResolver {
     }
 
     private fun get(url: String): String? {
-        var cn: HttpURLConnection? = null
         return try {
-            cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3000
-                readTimeout = 4000
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "Skyble/2.0")
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "CryndalTube/2.1")
+                .build()
+            NetClient.apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val str = resp.body?.string()
+                if (str.isNullOrEmpty()) null else str
             }
-            val code = cn.responseCode
-            if (code !in 200..299) return null
-            val sb = StringBuilder()
-            BufferedReader(InputStreamReader(cn.inputStream, Charsets.UTF_8)).use { r ->
-                var guard = 0
-                while (guard++ < 4000) {
-                    val line = r.readLine() ?: break
-                    sb.append(line)
-                }
-            }
-            if (sb.isEmpty()) null else sb.toString()
         } catch (_: Exception) {
             null
-        } finally {
-            cn?.disconnect()
         }
     }
 }

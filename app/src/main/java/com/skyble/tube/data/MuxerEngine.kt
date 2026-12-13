@@ -13,14 +13,14 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
 import com.skyble.tube.model.StreamOption
+import okhttp3.Request
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -29,12 +29,12 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Downloader & muxer engine:
- * - Non-YouTube CDNs (Facebook, Instagram, TikTok, X, direct MP4): 4x parallel HTTP Range with
- *   automatic single-thread fallback.
- * - YouTube (`googlevideo.com`): ExoPlayer-style sequential 4 MB `&range=` chunking with automatic
- *   fallback to HTTP `Range:` header, plain GET, and mid-stream re-resolution across ANDROID_VR,
- *   IOS, NpeResolver, and ANDROID_TESTSUITE.
+ * OkHttp-powered downloader & muxer engine compatible with Android 5 (API 21)+:
+ * - Non-YouTube CDNs (Facebook, Instagram, TikTok, X, direct MP4): configurable multi-thread
+ *   HTTP Range downloads (1x..8x from SettingsStore) with clean single-thread fallback.
+ * - YouTube (`googlevideo.com`): continuous OkHttp HTTP/2 streaming with seamless Range-resume,
+ *   4 MB chunked fallback (`Range:` / `&range=`), and automatic re-resolution across NewPipeExtractor
+ *   v0.26.5 and InnerTube clients (ANDROID_VR, IOS, ANDROID_TESTSUITE, ANDROID).
  */
 object MuxerEngine {
 
@@ -51,10 +51,10 @@ object MuxerEngine {
 
     private class MultiThreadFallbackException(message: String) : Exception(message)
 
-    private enum class YtRangeMode {
-        QUERY_RANGE,
-        HEADER_RANGE,
-        PLAIN_GET
+    private enum class YtStreamMode {
+        CONTINUOUS_GET,
+        HEADER_RANGE_CHUNKS,
+        QUERY_RANGE_CHUNKS
     }
 
     private data class CandidateStream(
@@ -75,14 +75,13 @@ object MuxerEngine {
         val supportsRange: Boolean
     )
 
-    private const val GENERIC_PARALLEL_THREADS = 4
     private const val GENERIC_BLOCK_SIZE = 2L * 1024L * 1024L
-    private const val SEQUENTIAL_YT_CHUNK_SIZE = 4L * 1024L * 1024L
+    private const val CHUNK_SIZE = 4L * 1024L * 1024L
     private const val MIN_PARALLEL_BYTES = 2L * 1024L * 1024L
 
     private const val CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-            "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -102,6 +101,7 @@ object MuxerEngine {
     ): Task {
         val task = Task()
         val appCtx = ctx.applicationContext
+        val threadSetting = SettingsStore.init(appCtx).effectiveThreadCount
         Thread {
             run(
                 task = task,
@@ -116,6 +116,7 @@ object MuxerEngine {
                 needsAudioExtraction = needsAudioExtraction,
                 targetAudioBitrate = targetAudioBitrate,
                 isWebM = isWebM,
+                configuredThreads = threadSetting,
                 listener = listener
             )
         }.start()
@@ -135,6 +136,7 @@ object MuxerEngine {
         needsAudioExtraction: Boolean,
         targetAudioBitrate: Int,
         isWebM: Boolean,
+        configuredThreads: Int,
         listener: Listener
     ) {
         var vf: File? = null
@@ -145,8 +147,8 @@ object MuxerEngine {
 
             if (isAudioOnly) {
                 vf = File.createTempFile("tube-src", ".tmp", dir)
-                val stageName = if (needsAudioExtraction) "অডিওর জন্য নামছে" else "অডিও নামছে"
-                val initThreads = if (isGoogleVideo(videoUrl)) 1 else GENERIC_PARALLEL_THREADS
+                val stageName = if (needsAudioExtraction) "Downloading for audio" else "Downloading audio"
+                val initThreads = if (isGoogleVideo(videoUrl)) 1 else configuredThreads
                 post(listener, 0, total, stageName, "", initThreads)
                 val res = fetchAdaptive(
                     task = task,
@@ -157,18 +159,19 @@ object MuxerEngine {
                     isWebM = false,
                     initialUrl = videoUrl,
                     out = vf,
+                    configuredThreads = configuredThreads,
                     listener = listener,
                     already = 0L,
                     expectedTotal = total,
                     stage = stageName
                 )
-                if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+                if (task.cancelled) throw Exception("Cancelled")
 
                 mf = File.createTempFile("tube-aud", ".m4a", dir)
                 val encodeStage = if (targetAudioBitrate > 0) {
-                    "${targetAudioBitrate / 1000} kbps তৈরি হচ্ছে"
+                    "Encoding ${targetAudioBitrate / 1000} kbps"
                 } else {
-                    "অডিও প্রস্তুত হচ্ছে"
+                    "Preparing audio"
                 }
                 post(listener, res.bytes, res.bytes, encodeStage, "", 1)
 
@@ -179,15 +182,15 @@ object MuxerEngine {
                 }
                 val finalFile = if (prepared && mf.length() > 0L) mf else vf
                 val saved = publish(ctx, finalFile, name, "audio/mp4")
-                if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+                if (task.cancelled) throw Exception("Cancelled")
                 finished(listener, saved, name, finalFile.length())
                 return
             }
 
             // Video (single file or dual-track muxed up to 4K)
             vf = File.createTempFile("tube-v", ".tmp", dir)
-            val initThreads = if (isGoogleVideo(videoUrl)) 1 else GENERIC_PARALLEL_THREADS
-            post(listener, 0, total, "ভিডিও নামছে", "", initThreads)
+            val initThreads = if (isGoogleVideo(videoUrl)) 1 else configuredThreads
+            post(listener, 0, total, "Downloading video", "", initThreads)
             val videoRes = fetchAdaptive(
                 task = task,
                 videoId = videoId,
@@ -197,10 +200,11 @@ object MuxerEngine {
                 isWebM = isWebM,
                 initialUrl = videoUrl,
                 out = vf,
+                configuredThreads = configuredThreads,
                 listener = listener,
                 already = 0L,
                 expectedTotal = total,
-                stage = "ভিডিও নামছে"
+                stage = "Downloading video"
             )
             val finalIsWebM = videoRes.actualIsWebM
             val effectiveAudioUrl = if (!videoRes.pairedAudioUrl.isNullOrEmpty()) {
@@ -216,7 +220,7 @@ object MuxerEngine {
                     listener,
                     videoRes.bytes,
                     total.coerceAtLeast(videoRes.bytes),
-                    "অডিও নামছে",
+                    "Downloading audio",
                     "",
                     1
                 )
@@ -229,14 +233,15 @@ object MuxerEngine {
                     isWebM = finalIsWebM,
                     initialUrl = effectiveAudioUrl,
                     out = af,
+                    configuredThreads = configuredThreads,
                     listener = listener,
                     already = videoRes.bytes,
                     expectedTotal = total.coerceAtLeast(videoRes.bytes),
-                    stage = "অডিও নামছে"
+                    stage = "Downloading audio"
                 )
                 doneAudio = audioRes.bytes
             }
-            if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+            if (task.cancelled) throw Exception("Cancelled")
 
             val finalName = adjustExtension(name, finalIsWebM)
             if (af != null) {
@@ -244,7 +249,7 @@ object MuxerEngine {
                     listener,
                     videoRes.bytes + doneAudio,
                     videoRes.bytes + doneAudio,
-                    "জোড়া লাগছে",
+                    "Muxing video & audio",
                     "",
                     1
                 )
@@ -254,12 +259,12 @@ object MuxerEngine {
                 mf = vf
                 vf = null
             }
-            if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+            if (task.cancelled) throw Exception("Cancelled")
 
             val bytes = mf.length()
             val mime = if (finalIsWebM) "video/webm" else "video/mp4"
             val saved = publish(ctx, mf, finalName, mime)
-            if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+            if (task.cancelled) throw Exception("Cancelled")
             finished(listener, saved, finalName, bytes)
         } catch (e: Throwable) {
             failed(listener, shortMessage(e))
@@ -294,7 +299,7 @@ object MuxerEngine {
     private fun shortMessage(e: Throwable): String {
         var m = e.message
         if (m.isNullOrEmpty()) m = e.javaClass.simpleName
-        if (m.contains("ENOSPC")) m = "স্টোরেজে জায়গা নেই"
+        if (m.contains("ENOSPC")) m = "Insufficient storage space"
         return if (m.length > 100) m.substring(0, 100) else m
     }
 
@@ -346,20 +351,26 @@ object MuxerEngine {
         return CHROME_UA
     }
 
-    private fun applyHeaders(cn: HttpURLConnection, url: String) {
-        cn.setRequestProperty("User-Agent", userAgentFor(url))
-        cn.setRequestProperty("Accept", "*/*")
-        cn.setRequestProperty("Accept-Encoding", "identity")
-        cn.setRequestProperty("Connection", "keep-alive")
-        val lower = url.lowercase(Locale.US)
+    private fun buildRequest(targetUrl: String, baseUrl: String, rangeHeader: String? = null): Request {
+        val builder = Request.Builder()
+            .url(targetUrl)
+            .header("User-Agent", userAgentFor(baseUrl))
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity")
+
+        val lower = baseUrl.lowercase(Locale.US)
         when {
             lower.contains("cdninstagram.com") || lower.contains("instagram.com") ->
-                cn.setRequestProperty("Referer", "https://www.instagram.com/")
+                builder.header("Referer", "https://www.instagram.com/")
             lower.contains("fbcdn.net") || lower.contains("facebook.com") ->
-                cn.setRequestProperty("Referer", "https://www.facebook.com/")
+                builder.header("Referer", "https://www.facebook.com/")
             lower.contains("tiktokcdn") || lower.contains("tiktok.com") ->
-                cn.setRequestProperty("Referer", "https://www.tiktok.com/")
+                builder.header("Referer", "https://www.tiktok.com/")
         }
+        if (!rangeHeader.isNullOrEmpty()) {
+            builder.header("Range", rangeHeader)
+        }
+        return builder.build()
     }
 
     private fun queryParam(url: String, key: String): String? {
@@ -395,68 +406,26 @@ object MuxerEngine {
     }
 
     private fun probe(url: String): ProbeInfo {
-        val isYt = isGoogleVideo(url)
-        if (isYt) {
+        if (isGoogleVideo(url)) {
             val clen = queryParam(url, "clen")?.toLongOrNull() ?: 0L
-            // Test &range=0-0 first, then HTTP Range: bytes=0-0 if needed
-            val qCode = probeOnce(withRangeQuery(url, 0L, 0L), url, useRangeHeader = false)
-            if (qCode in 200..299) {
-                return ProbeInfo(qCode, clen, clen > 0L)
-            }
-            val hCode = probeOnce(url, url, useRangeHeader = true)
-            if (hCode in 200..299) {
-                return ProbeInfo(hCode, clen, clen > 0L)
-            }
-            return ProbeInfo(if (hCode > 0) hCode else qCode, clen, false)
+            return ProbeInfo(200, clen, clen > 0L)
         }
-
-        var cn: HttpURLConnection? = null
-        try {
-            cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 10000
-                readTimeout = 12000
-                applyHeaders(this, url)
-                setRequestProperty("Range", "bytes=0-0")
-            }
-            val code = cn.responseCode
-            try { cn.inputStream?.use { it.read() } } catch (_: Exception) {}
-            if (code == 206) {
-                val total = totalOf(cn.getHeaderField("Content-Range"))
-                return ProbeInfo(code, total, total > 0L)
-            }
-            if (code in 200..299) {
-                val len = cn.contentLengthLong.coerceAtLeast(0L)
-                return ProbeInfo(code, len, false)
-            }
-            return ProbeInfo(code, 0L, false)
-        } catch (_: Exception) {
-        } finally {
-            cn?.disconnect()
-        }
-        return ProbeInfo(-1, 0L, false)
-    }
-
-    private fun probeOnce(targetUrl: String, baseUrl: String, useRangeHeader: Boolean): Int {
-        var cn: HttpURLConnection? = null
         return try {
-            cn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 8000
-                readTimeout = 10000
-                applyHeaders(this, baseUrl)
-                if (useRangeHeader) setRequestProperty("Range", "bytes=0-0")
+            val req = buildRequest(url, url, rangeHeader = "bytes=0-0")
+            NetClient.streamClient.newCall(req).execute().use { resp ->
+                val code = resp.code
+                if (code == 206) {
+                    val total = totalOf(resp.header("Content-Range"))
+                    return ProbeInfo(code, total, total > 0L)
+                }
+                if (code in 200..299) {
+                    val len = (resp.body?.contentLength() ?: -1L).coerceAtLeast(0L)
+                    return ProbeInfo(code, len, false)
+                }
+                ProbeInfo(code, 0L, false)
             }
-            val code = cn.responseCode
-            try {
-                if (code in 200..299) cn.inputStream?.use { it.read() }
-            } catch (_: Exception) {
-            }
-            code
         } catch (_: Exception) {
-            -1
-        } finally {
-            cn?.disconnect()
+            ProbeInfo(-1, 0L, false)
         }
     }
 
@@ -472,17 +441,18 @@ object MuxerEngine {
         isWebM: Boolean,
         initialUrl: String,
         out: File,
+        configuredThreads: Int,
         listener: Listener,
         already: Long,
         expectedTotal: Long,
         stage: String
     ): TrackFetchResult {
-        // Non-YouTube CDNs: 4x parallel HTTP Range with clean single-thread fallback
+        // Non-YouTube CDNs: multi-thread HTTP Range (per Settings) with clean single-thread fallback
         if (!isGoogleVideo(initialUrl)) {
             val probeInfo = probe(initialUrl)
             val totalBytes = probeInfo.totalBytes
             var resumeOffset = 0L
-            if (probeInfo.supportsRange && totalBytes >= MIN_PARALLEL_BYTES) {
+            if (configuredThreads > 1 && probeInfo.supportsRange && totalBytes >= MIN_PARALLEL_BYTES) {
                 val blockCount = ((totalBytes + GENERIC_BLOCK_SIZE - 1) / GENERIC_BLOCK_SIZE).toInt().coerceAtLeast(1)
                 val completedBlocks = BooleanArray(blockCount)
                 try {
@@ -490,7 +460,7 @@ object MuxerEngine {
                         task = task,
                         url = initialUrl,
                         totalBytes = totalBytes,
-                        workerCount = GENERIC_PARALLEL_THREADS.coerceAtMost(blockCount),
+                        workerCount = configuredThreads.coerceAtMost(blockCount),
                         blockSize = GENERIC_BLOCK_SIZE,
                         completedBlocks = completedBlocks,
                         out = out,
@@ -522,17 +492,15 @@ object MuxerEngine {
         }
 
         // YouTube (googlevideo.com):
-        // Use single sequential ExoPlayer-style 4 MB `&range=` stream (never parallel Range connections
-        // which trigger mid-download 403/404 blocks on GFE).
-        var activeCandidate = CandidateStream(url = initialUrl, isWebM = isWebM)
+        // Continuous OkHttp HTTP/2 stream first (zero artificial chunk breaks) with automatic Range resume
+        // & chunked/re-resolved candidate fallback if a stream drops or returns 403/404.
         var lastError: Throwable? = null
         var progressBytes = 0L
 
-        // Attempt 1: try the selected stream directly
         try {
-            val done = fetchYouTubeChunkedSequential(
+            val done = fetchYouTubeResilient(
                 task = task,
-                url = activeCandidate.url,
+                url = initialUrl,
                 out = out,
                 startOffset = 0L,
                 listener = listener,
@@ -541,29 +509,28 @@ object MuxerEngine {
                 stage = stage,
                 onProgressBytes = { progressBytes = it }
             )
-            return TrackFetchResult(done, activeCandidate.isWebM, null)
+            return TrackFetchResult(done, isWebM, null)
         } catch (t: Throwable) {
             if (task.cancelled) throw t
             lastError = t
         }
 
-        // Attempt 2: Re-resolve fresh YouTube InnerTube/NPE candidates (ANDROID_VR, IOS, NPE, ANDROID)
-        val activeIdentity = streamIdentity(activeCandidate.url)
+        val activeIdentity = streamIdentity(initialUrl)
         val candidates = gatherYouTubeCandidates(
             id = videoId,
             quality = quality,
             isVideoTrack = isVideoTrack,
             standaloneAudio = standaloneAudio,
             preferWebM = isWebM,
-            excludeUrl = activeCandidate.url
+            excludeUrl = initialUrl
         )
 
         for (cand in candidates) {
-            if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+            if (task.cancelled) throw Exception("Cancelled")
             val sameStream = activeIdentity.isNotEmpty() && streamIdentity(cand.url) == activeIdentity
             val startAt = if (sameStream && progressBytes > 0L) progressBytes else 0L
             try {
-                val done = fetchYouTubeChunkedSequential(
+                val done = fetchYouTubeResilient(
                     task = task,
                     url = cand.url,
                     out = out,
@@ -571,7 +538,7 @@ object MuxerEngine {
                     listener = listener,
                     already = already,
                     expectedTotal = expectedTotal,
-                    stage = if (startAt > 0L) "রিজিউম হচ্ছে" else "অল্টারনেট সার্ভার",
+                    stage = if (startAt > 0L) "Resuming download" else "Switching stream server",
                     onProgressBytes = { if (sameStream) progressBytes = it }
                 )
                 return TrackFetchResult(
@@ -585,17 +552,19 @@ object MuxerEngine {
             }
         }
 
-        // Attempt 3: Last-resort Piped / Invidious frontends (only if probe confirms HTTP 200..299,
-        // and never overwrite the primary YouTube error with a dead frontend 404).
         if (videoId.length == 11 && isVideoTrack && !standaloneAudio) {
-            val fallbackOpts = try { TubeResolver.resolveFrontendFallback(videoId) } catch (_: Throwable) { emptyList() }
+            val fallbackOpts = try {
+                TubeResolver.resolveFrontendFallback(videoId)
+            } catch (_: Throwable) {
+                emptyList()
+            }
             val picked = fallbackOpts.firstOrNull { !it.isAudioOnly }
             if (picked != null && picked.url.isNotEmpty()) {
                 val p = probe(picked.url)
                 if (p.statusCode in 200..299) {
                     try {
                         val done = if (isGoogleVideo(picked.url)) {
-                            fetchYouTubeChunkedSequential(
+                            fetchYouTubeResilient(
                                 task = task,
                                 url = picked.url,
                                 out = out,
@@ -603,7 +572,7 @@ object MuxerEngine {
                                 listener = listener,
                                 already = already,
                                 expectedTotal = expectedTotal,
-                                stage = "মিরর সার্ভার",
+                                stage = "Mirror server",
                                 onProgressBytes = {}
                             )
                         } else {
@@ -616,7 +585,7 @@ object MuxerEngine {
                                 listener = listener,
                                 already = already,
                                 expectedTotal = expectedTotal,
-                                stage = "মিরর সার্ভার"
+                                stage = "Mirror server"
                             )
                         }
                         return TrackFetchResult(
@@ -625,13 +594,12 @@ object MuxerEngine {
                             pairedAudioUrl = picked.audioUrl.ifEmpty { null }
                         )
                     } catch (_: Throwable) {
-                        // Keep lastError from primary YouTube resolvers
                     }
                 }
             }
         }
 
-        throw (lastError ?: Exception("ডাউনলোড করা যায়নি"))
+        throw (lastError ?: Exception("Download failed"))
     }
 
     @Throws(Exception::class)
@@ -723,7 +691,7 @@ object MuxerEngine {
         monitorDone.set(true)
         monitor.interrupt()
 
-        if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+        if (task.cancelled) throw Exception("Cancelled")
         failure.get()?.let { throw it }
         return totalBytes
     }
@@ -742,48 +710,44 @@ object MuxerEngine {
         var pos = start
         var tries = 0
         while (pos <= end) {
-            if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
-            if (aborted.get()) throw MultiThreadFallbackException("worker aborted")
-            var cn: HttpURLConnection? = null
+            if (task.cancelled) throw Exception("Cancelled")
+            if (aborted.get()) throw MultiThreadFallbackException("Worker aborted")
             var got = 0L
             try {
-                cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    connectTimeout = 15000
-                    readTimeout = 25000
-                    applyHeaders(this, url)
-                    setRequestProperty("Range", "bytes=$pos-$end")
-                }
-                val code = cn.responseCode
-                if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
-                    throw MultiThreadFallbackException("HTTP $code")
-                }
-                if (code >= 500) {
-                    if (tries++ >= 2) throw MultiThreadFallbackException("HTTP $code")
-                    Thread.sleep(500L * tries)
-                    continue
-                }
-                if (pos > 0L && code == 200) {
-                    throw MultiThreadFallbackException("server ignored Range")
-                }
-                if (code !in 200..299) throw MultiThreadFallbackException("HTTP $code")
+                val req = buildRequest(url, url, rangeHeader = "bytes=$pos-$end")
+                NetClient.streamClient.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    if (code == 401 || code == 403 || code == 404 || code == 410 || code == 429) {
+                        throw MultiThreadFallbackException("HTTP $code")
+                    }
+                    if (code >= 500) {
+                        if (tries++ >= 2) throw MultiThreadFallbackException("HTTP $code")
+                        Thread.sleep(500L * tries)
+                        return@use
+                    }
+                    if (pos > 0L && code == 200) {
+                        throw MultiThreadFallbackException("Server ignored Range")
+                    }
+                    if (code !in 200..299) throw MultiThreadFallbackException("HTTP $code")
 
-                raf.seek(pos)
-                cn.inputStream.use { input ->
-                    while (pos <= end) {
-                        if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
-                        if (aborted.get()) throw MultiThreadFallbackException("worker aborted")
-                        val maxRead = ((end - pos + 1L).coerceAtMost(buf.size.toLong())).toInt()
-                        val read = input.read(buf, 0, maxRead)
-                        if (read <= 0) break
-                        raf.write(buf, 0, read)
-                        pos += read
-                        got += read
-                        downloaded.addAndGet(read.toLong())
+                    val body = resp.body ?: throw MultiThreadFallbackException("Empty body")
+                    raf.seek(pos)
+                    body.byteStream().use { input ->
+                        while (pos <= end) {
+                            if (task.cancelled) throw Exception("Cancelled")
+                            if (aborted.get()) throw MultiThreadFallbackException("Worker aborted")
+                            val maxRead = ((end - pos + 1L).coerceAtMost(buf.size.toLong())).toInt()
+                            val read = input.read(buf, 0, maxRead)
+                            if (read <= 0) break
+                            raf.write(buf, 0, read)
+                            pos += read
+                            got += read
+                            downloaded.addAndGet(read.toLong())
+                        }
                     }
                 }
-                if (got <= 0L) {
-                    if (tries++ >= 2) throw MultiThreadFallbackException("no data")
+                if (got <= 0L && pos <= end) {
+                    if (tries++ >= 2) throw MultiThreadFallbackException("No data")
                     Thread.sleep(400L * tries)
                 } else {
                     tries = 0
@@ -792,22 +756,20 @@ object MuxerEngine {
                 throw e
             } catch (e: Exception) {
                 if (task.cancelled) throw e
-                if (tries++ >= 2) throw MultiThreadFallbackException(e.message ?: "network error")
+                if (tries++ >= 2) throw MultiThreadFallbackException(e.message ?: "Network error")
                 Thread.sleep(450L * tries)
-            } finally {
-                cn?.disconnect()
             }
         }
     }
 
     /**
-     * Downloads YouTube `googlevideo.com` sequentially with automatic mode downgrade:
-     * 1. QUERY_RANGE (`&range=start-end`)
-     * 2. HEADER_RANGE (`Range: bytes=start-end`)
-     * 3. PLAIN_GET (direct GET from 0)
+     * Resilient YouTube downloader via OkHttp:
+     * 1. Starts with continuous HTTP/2 GET (or `Range: bytes=pos-` when resuming) so there are no
+     *    artificial 4 MB chunk resets.
+     * 2. Falls back to `Range` header chunks or `&range=` query chunks if continuous stream returns 403/404.
      */
     @Throws(Exception::class)
-    private fun fetchYouTubeChunkedSequential(
+    private fun fetchYouTubeResilient(
         task: Task,
         url: String,
         out: File,
@@ -819,10 +781,9 @@ object MuxerEngine {
         onProgressBytes: (Long) -> Unit
     ): Long {
         var pos = startOffset
-        // Only trust exact `clen` from URL; never use approximate formatted size as EOF boundary!
         var exactClen = queryParam(url, "clen")?.toLongOrNull() ?: 0L
         var totalDisplay = if (exactClen > 0L) already + exactClen else expectedTotal
-        var mode = YtRangeMode.QUERY_RANGE
+        var mode = if (pos == 0L) YtStreamMode.CONTINUOUS_GET else YtStreamMode.HEADER_RANGE_CHUNKS
         var lastTime = System.currentTimeMillis()
         var lastBytes = pos
         val buf = ByteArray(65536)
@@ -835,125 +796,126 @@ object MuxerEngine {
 
             var tries = 0
             while (exactClen == 0L || pos < exactClen) {
-                if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
+                if (task.cancelled) throw Exception("Cancelled")
 
                 val chunkEnd = if (exactClen > 0L) {
-                    (pos + SEQUENTIAL_YT_CHUNK_SIZE - 1L).coerceAtMost(exactClen - 1L)
+                    (pos + CHUNK_SIZE - 1L).coerceAtMost(exactClen - 1L)
                 } else {
-                    pos + SEQUENTIAL_YT_CHUNK_SIZE - 1L
+                    pos + CHUNK_SIZE - 1L
                 }
 
                 val targetUrl = when (mode) {
-                    YtRangeMode.QUERY_RANGE -> withRangeQuery(url, pos, chunkEnd)
-                    YtRangeMode.HEADER_RANGE, YtRangeMode.PLAIN_GET -> url
+                    YtStreamMode.CONTINUOUS_GET, YtStreamMode.HEADER_RANGE_CHUNKS -> url
+                    YtStreamMode.QUERY_RANGE_CHUNKS -> withRangeQuery(url, pos, chunkEnd)
+                }
+                val rangeHeader = when {
+                    mode == YtStreamMode.CONTINUOUS_GET && pos > 0L -> "bytes=$pos-"
+                    mode == YtStreamMode.HEADER_RANGE_CHUNKS -> "bytes=$pos-$chunkEnd"
+                    else -> null
                 }
 
-                var cn: HttpURLConnection? = null
                 var got = 0L
+                var reachedEof = false
                 try {
-                    cn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
-                        instanceFollowRedirects = true
-                        connectTimeout = 15000
-                        readTimeout = 25000
-                        applyHeaders(this, url)
-                        if (mode == YtRangeMode.HEADER_RANGE) {
-                            setRequestProperty("Range", "bytes=$pos-$chunkEnd")
+                    val req = buildRequest(targetUrl, url, rangeHeader = rangeHeader)
+                    NetClient.streamClient.newCall(req).execute().use { resp ->
+                        val code = resp.code
+
+                        if (code == 416 && pos > 0L && exactClen == 0L) {
+                            reachedEof = true
+                            return@use
                         }
-                    }
-                    val code = cn.responseCode
 
-                    // Reached exact EOF when clen was initially unknown
-                    if (code == 416 && pos > 0L && exactClen == 0L) {
-                        break
-                    }
-
-                    // Downgrade range mode before giving up on this stream URL
-                    if (code == 400 || code == 401 || code == 403 || code == 404 || code == 410 || code == 416) {
-                        when (mode) {
-                            YtRangeMode.QUERY_RANGE -> {
-                                mode = YtRangeMode.HEADER_RANGE
-                                continue
-                            }
-                            YtRangeMode.HEADER_RANGE -> {
-                                if (pos == 0L) {
-                                    mode = YtRangeMode.PLAIN_GET
-                                    continue
+                        if (code == 400 || code == 401 || code == 403 || code == 404 || code == 410 || code == 416) {
+                            when (mode) {
+                                YtStreamMode.CONTINUOUS_GET -> {
+                                    mode = YtStreamMode.QUERY_RANGE_CHUNKS
+                                    return@use
                                 }
-                                throw Exception("HTTP $code")
-                            }
-                            YtRangeMode.PLAIN_GET -> throw Exception("HTTP $code")
-                        }
-                    }
-
-                    if (code == 429 || code >= 500) {
-                        if (tries++ >= 3) throw Exception("HTTP $code")
-                        Thread.sleep(600L * tries)
-                        continue
-                    }
-                    if (code !in 200..299) throw Exception("HTTP $code")
-
-                    // Learn exact total size from response if unknown
-                    if (exactClen == 0L) {
-                        val crTotal = totalOf(cn.getHeaderField("Content-Range"))
-                        val hdrLen = if (mode == YtRangeMode.PLAIN_GET) cn.contentLengthLong.coerceAtLeast(0L) else 0L
-                        if (crTotal > 0L) {
-                            exactClen = crTotal
-                            totalDisplay = already + crTotal
-                        } else if (hdrLen > 0L) {
-                            exactClen = hdrLen
-                            totalDisplay = already + hdrLen
-                        }
-                    }
-
-                    // If we asked for offset > 0 with Range header and server sent 200 (full file), reset to 0
-                    if (mode == YtRangeMode.HEADER_RANGE && pos > 0L && code == 200) {
-                        pos = 0L
-                        lastBytes = 0L
-                        raf.setLength(0L)
-                        raf.seek(0L)
-                    }
-
-                    cn.inputStream.use { input ->
-                        while (true) {
-                            if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            raf.write(buf, 0, read)
-                            pos += read
-                            got += read
-                            onProgressBytes(pos)
-                            val now = System.currentTimeMillis()
-                            if (now - lastTime >= 350L) {
-                                val dt = (now - lastTime).coerceAtLeast(1L)
-                                val speed = ((pos - lastBytes) * 1000L) / dt
-                                lastBytes = pos
-                                lastTime = now
-                                post(
-                                    listener,
-                                    already + pos,
-                                    totalDisplay.coerceAtLeast(already + pos),
-                                    stage,
-                                    if (speed > 0) speedText(speed) else "",
-                                    1
-                                )
+                                YtStreamMode.QUERY_RANGE_CHUNKS -> {
+                                    mode = YtStreamMode.HEADER_RANGE_CHUNKS
+                                    return@use
+                                }
+                                YtStreamMode.HEADER_RANGE_CHUNKS -> throw Exception("HTTP $code")
                             }
                         }
+
+                        if (code == 429 || code >= 500) {
+                            if (tries++ >= 3) throw Exception("HTTP $code")
+                            Thread.sleep(600L * tries)
+                            return@use
+                        }
+                        if (code !in 200..299) throw Exception("HTTP $code")
+
+                        if (exactClen == 0L) {
+                            val crTotal = totalOf(resp.header("Content-Range"))
+                            val hdrLen = if (mode == YtStreamMode.CONTINUOUS_GET && pos == 0L) {
+                                (resp.body?.contentLength() ?: -1L).coerceAtLeast(0L)
+                            } else {
+                                0L
+                            }
+                            if (crTotal > 0L) {
+                                exactClen = crTotal
+                                totalDisplay = already + crTotal
+                            } else if (hdrLen > 0L) {
+                                exactClen = hdrLen
+                                totalDisplay = already + hdrLen
+                            }
+                        }
+
+                        if (pos > 0L && code == 200 && mode != YtStreamMode.QUERY_RANGE_CHUNKS) {
+                            pos = 0L
+                            lastBytes = 0L
+                            raf.setLength(0L)
+                            raf.seek(0L)
+                        }
+
+                        val body = resp.body ?: throw Exception("Empty response")
+                        body.byteStream().use { input ->
+                            while (true) {
+                                if (task.cancelled) throw Exception("Cancelled")
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                raf.write(buf, 0, read)
+                                pos += read
+                                got += read
+                                onProgressBytes(pos)
+                                val now = System.currentTimeMillis()
+                                if (now - lastTime >= 350L) {
+                                    val dt = (now - lastTime).coerceAtLeast(1L)
+                                    val speed = ((pos - lastBytes) * 1000L) / dt
+                                    lastBytes = pos
+                                    lastTime = now
+                                    post(
+                                        listener,
+                                        already + pos,
+                                        totalDisplay.coerceAtLeast(already + pos),
+                                        stage,
+                                        if (speed > 0) speedText(speed) else "",
+                                        1
+                                    )
+                                }
+                            }
+                        }
+                        if (mode == YtStreamMode.CONTINUOUS_GET && (exactClen == 0L || pos >= exactClen)) {
+                            reachedEof = true
+                        }
                     }
 
-                    if (mode == YtRangeMode.PLAIN_GET) {
-                        // Single GET downloaded until stream EOF
-                        break
-                    }
+                    if (reachedEof) break
 
-                    if (got <= 0L) {
-                        if (exactClen == 0L && pos > 0L) break
-                        if (tries++ >= 3) throw Exception("no data")
-                        Thread.sleep(500L * tries)
+                    if (got == 0L) {
+                        // Either switched mode or transient empty read
+                        if (exactClen == 0L && pos > 0L && tries > 0) break
                     } else {
                         tries = 0
-                        val expectedChunk = chunkEnd - (pos - got) + 1L
-                        if (exactClen == 0L && got < expectedChunk) {
-                            break
+                        if (mode == YtStreamMode.CONTINUOUS_GET && exactClen > 0L && pos < exactClen) {
+                            // Server closed connection early; resume cleanly from pos
+                            tries++
+                            if (tries > 4) throw Exception("Stream ended early at ${sizeText(pos)}")
+                        } else if (mode != YtStreamMode.CONTINUOUS_GET && exactClen == 0L) {
+                            val expectedChunk = chunkEnd - (pos - got) + 1L
+                            if (got < expectedChunk) break
                         }
                     }
                 } catch (e: Exception) {
@@ -970,8 +932,6 @@ object MuxerEngine {
                     if (tries++ >= 3) throw e
                     Thread.sleep(600L * tries)
                     raf.seek(pos)
-                } finally {
-                    cn?.disconnect()
                 }
             }
             raf.setLength(pos)
@@ -1002,71 +962,67 @@ object MuxerEngine {
             raf.seek(pos)
 
             while (true) {
-                if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
-                var cn: HttpURLConnection? = null
-                var got = 0L
+                if (task.cancelled) throw Exception("Cancelled")
+                var finished = false
                 try {
-                    cn = (URL(url).openConnection() as HttpURLConnection).apply {
-                        instanceFollowRedirects = true
-                        connectTimeout = 15000
-                        readTimeout = 25000
-                        applyHeaders(this, url)
-                        if (pos > 0L) setRequestProperty("Range", "bytes=$pos-")
-                    }
-                    val code = cn.responseCode
-                    if (code == 401 || code == 403 || code == 404 || code == 410) {
-                        throw Exception("HTTP $code")
-                    }
-                    if (code == 429 || code >= 500) {
-                        if (tries++ >= 3) throw Exception("HTTP $code")
-                        Thread.sleep(600L * tries)
-                        continue
-                    }
-                    if (code < 200 || code >= 400) throw Exception("HTTP $code")
+                    val req = buildRequest(url, url, rangeHeader = if (pos > 0L) "bytes=$pos-" else null)
+                    NetClient.streamClient.newCall(req).execute().use { resp ->
+                        val code = resp.code
+                        if (code == 401 || code == 403 || code == 404 || code == 410) {
+                            throw Exception("HTTP $code")
+                        }
+                        if (code == 429 || code >= 500) {
+                            if (tries++ >= 3) throw Exception("HTTP $code")
+                            Thread.sleep(600L * tries)
+                            return@use
+                        }
+                        if (code !in 200..299) throw Exception("HTTP $code")
 
-                    if (pos > 0L && code == 200) {
-                        pos = 0L
-                        lastBytes = 0L
-                        raf.setLength(0L)
-                        raf.seek(0L)
-                    }
+                        if (pos > 0L && code == 200) {
+                            pos = 0L
+                            lastBytes = 0L
+                            raf.setLength(0L)
+                            raf.seek(0L)
+                        }
 
-                    val rangeTotal = totalOf(cn.getHeaderField("Content-Range"))
-                    val headerLen = cn.contentLengthLong.coerceAtLeast(0L)
-                    val trackTotal = when {
-                        rangeTotal > 0 -> rangeTotal
-                        pos == 0L && headerLen > 0 -> headerLen
-                        else -> knownTrackTotal
-                    }
-                    val known = if (trackTotal > 0L) already + trackTotal else expectedTotal
+                        val rangeTotal = totalOf(resp.header("Content-Range"))
+                        val headerLen = (resp.body?.contentLength() ?: -1L).coerceAtLeast(0L)
+                        val trackTotal = when {
+                            rangeTotal > 0 -> rangeTotal
+                            pos == 0L && headerLen > 0 -> headerLen
+                            else -> knownTrackTotal
+                        }
+                        val known = if (trackTotal > 0L) already + trackTotal else expectedTotal
 
-                    cn.inputStream.use { input ->
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            if (task.cancelled) throw Exception("বাতিল করা হয়েছে")
-                            raf.write(buf, 0, read)
-                            pos += read
-                            got += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastTime >= 350L) {
-                                val dt = (now - lastTime).coerceAtLeast(1L)
-                                val speed = ((pos - lastBytes) * 1000L) / dt
-                                lastBytes = pos
-                                lastTime = now
-                                post(
-                                    listener,
-                                    already + pos,
-                                    known.coerceAtLeast(already + pos),
-                                    stage,
-                                    if (speed > 0) speedText(speed) else "",
-                                    1
-                                )
+                        val body = resp.body ?: throw Exception("Empty response")
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                if (task.cancelled) throw Exception("Cancelled")
+                                raf.write(buf, 0, read)
+                                pos += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastTime >= 350L) {
+                                    val dt = (now - lastTime).coerceAtLeast(1L)
+                                    val speed = ((pos - lastBytes) * 1000L) / dt
+                                    lastBytes = pos
+                                    lastTime = now
+                                    post(
+                                        listener,
+                                        already + pos,
+                                        known.coerceAtLeast(already + pos),
+                                        stage,
+                                        if (speed > 0) speedText(speed) else "",
+                                        1
+                                    )
+                                }
                             }
                         }
+                        raf.setLength(pos)
+                        finished = true
                     }
-                    raf.setLength(pos)
-                    break
+                    if (finished) break
                 } catch (e: Exception) {
                     if (task.cancelled) throw e
                     val msg = e.message ?: ""
@@ -1080,8 +1036,6 @@ object MuxerEngine {
                     if (tries++ >= 3) throw e
                     Thread.sleep(600L * tries)
                     raf.seek(pos)
-                } finally {
-                    cn?.disconnect()
                 }
             }
         }
@@ -1101,12 +1055,12 @@ object MuxerEngine {
         if (id.length != 11) return emptyList()
         val lists = ArrayList<List<StreamOption>>(5)
         try {
-            lists.addAll(TubeResolver.resolveAllCandidateLists(id))
+            val npe = NpeResolver.resolve(id)
+            if (npe.options.isNotEmpty()) lists.add(npe.options)
         } catch (_: Throwable) {
         }
         try {
-            val npe = NpeResolver.resolve(id)
-            if (npe.options.isNotEmpty()) lists.add(npe.options)
+            lists.addAll(TubeResolver.resolveAllCandidateLists(id))
         } catch (_: Throwable) {
         }
 
@@ -1209,7 +1163,7 @@ object MuxerEngine {
             ae.setDataSource(audio.absolutePath)
             val vTrack = track(ve, "video/")
             val aTrack = track(ae, "audio/")
-            if (vTrack < 0) throw Exception("video track")
+            if (vTrack < 0) throw Exception("Missing video track")
             val format = if (isWebM) {
                 MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
             } else {
@@ -1427,6 +1381,24 @@ object MuxerEngine {
 
     @Throws(Exception::class)
     fun publish(ctx: Context, src: File, name: String, mimeType: String): Uri {
+        val customFolderRaw = SettingsStore.init(ctx).downloadFolderUri
+        if (customFolderRaw.isNotEmpty()) {
+            try {
+                val treeUri = Uri.parse(customFolderRaw)
+                val folder = DocumentFile.fromTreeUri(ctx, treeUri)
+                if (folder != null && folder.canWrite()) {
+                    val created = folder.createFile(mimeType, name)
+                    if (created != null) {
+                        ctx.contentResolver.openOutputStream(created.uri)?.use { os ->
+                            copyFile(src, os)
+                        }
+                        return created.uri
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= 29) {
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
@@ -1445,6 +1417,7 @@ object MuxerEngine {
                 return uri
             }
         }
+
         @Suppress("DEPRECATION")
         val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (!dir.exists()) dir.mkdirs()

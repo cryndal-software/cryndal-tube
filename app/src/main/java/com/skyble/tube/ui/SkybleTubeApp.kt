@@ -36,23 +36,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Audiotrack
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LibraryMusic
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -87,6 +76,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -97,6 +87,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.skyble.tube.MainUiState
+import com.skyble.tube.R
+import com.skyble.tube.data.AppThemeMode
 import com.skyble.tube.data.JobStore
 import com.skyble.tube.data.MuxerEngine
 import com.skyble.tube.model.DownloadJob
@@ -137,11 +129,25 @@ fun SkybleTubeApp(
     onDismissImagePreview: () -> Unit,
     onPickLocalMediaFile: () -> Unit,
     onClosePlayer: () -> Unit,
-    onOpenAbout: () -> Unit,
-    onDismissAbout: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismissSettings: () -> Unit,
+    onSelectTheme: (AppThemeMode) -> Unit,
+    onToggleMultiThread: (Boolean) -> Unit,
+    onSelectThreadCount: (Int) -> Unit,
+    onPickDownloadFolder: () -> Unit,
+    onResetDownloadFolder: () -> Unit,
+    onToggleNotifications: (Boolean) -> Unit,
+    onSelectAudioBitrate: (Int) -> Unit,
     onCheckUpdates: () -> Unit
 ) {
-    if (state.selectedTab != MainUiState.TAB_SEARCH && !state.showAboutDialog && state.activePlayer == null) {
+    val activeThreads = state.settings.effectiveThreadCount
+
+    if (state.selectedTab != MainUiState.TAB_SEARCH &&
+        !state.showSettings &&
+        !state.showQualitySheet &&
+        state.previewImageItem == null &&
+        state.activePlayer == null
+    ) {
         BackHandler { onSelectTab(MainUiState.TAB_SEARCH) }
     }
 
@@ -181,7 +187,10 @@ fun SkybleTubeApp(
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    StudioTopBar(onOpenAbout = onOpenAbout)
+                    StudioTopBar(
+                        threadCount = activeThreads,
+                        onOpenSettings = onOpenSettings
+                    )
 
                     Box(
                         modifier = Modifier
@@ -192,6 +201,7 @@ fun SkybleTubeApp(
                         when (state.selectedTab) {
                             MainUiState.TAB_SEARCH -> ExploreDownloadScreen(
                                 state = state,
+                                threadCount = activeThreads,
                                 onQueryChanged = onQueryChanged,
                                 onClearQuery = onClearQuery,
                                 onPaste = onPaste,
@@ -213,6 +223,7 @@ fun SkybleTubeApp(
                                 activeJobs = state.activeJobs,
                                 failedJobs = state.failedJobs,
                                 doneJobs = state.doneJobs,
+                                folderLabel = state.settings.downloadFolderLabel,
                                 onSelectSubTab = onSelectDownloadsSubTab,
                                 onCancelJob = onCancelJob,
                                 onRemoveJob = onRemoveJob,
@@ -245,6 +256,8 @@ fun SkybleTubeApp(
                 QualityPickerSheetContent(
                     result = state.resolvedMedia,
                     audioOnlyFilter = state.qualitySheetFilterAudio,
+                    threadCount = activeThreads,
+                    preferredAudioKbps = state.settings.preferredAudioKbps,
                     onToggleFilter = onSetQualityAudioFilter,
                     onDownload = onDownloadOption
                 )
@@ -274,7 +287,7 @@ fun SkybleTubeApp(
                             horizontalArrangement = Arrangement.End
                         ) {
                             PillActionChip(
-                                text = "সেভ করুন",
+                                text = "Save",
                                 backgroundColor = SkybleColors.Brand,
                                 textColor = Color.White,
                                 onClick = {
@@ -284,7 +297,7 @@ fun SkybleTubeApp(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             PillActionChip(
-                                text = "বন্ধ",
+                                text = "Close",
                                 backgroundColor = SkybleColors.SurfaceMuted,
                                 textColor = SkybleColors.Ink,
                                 onClick = onDismissImagePreview
@@ -295,12 +308,20 @@ fun SkybleTubeApp(
             }
         }
 
-        if (state.showAboutDialog) {
-            AboutDialog(
+        if (state.showSettings) {
+            SettingsScreen(
+                settings = state.settings,
                 appVersion = state.appVersion,
                 updateState = state.updateState,
+                onSelectTheme = onSelectTheme,
+                onToggleMultiThread = onToggleMultiThread,
+                onSelectThreadCount = onSelectThreadCount,
+                onPickDownloadFolder = onPickDownloadFolder,
+                onResetDownloadFolder = onResetDownloadFolder,
+                onToggleNotifications = onToggleNotifications,
+                onSelectAudioBitrate = onSelectAudioBitrate,
                 onCheckUpdates = onCheckUpdates,
-                onDismiss = onDismissAbout
+                onClose = onDismissSettings
             )
         }
 
@@ -315,13 +336,16 @@ fun SkybleTubeApp(
 }
 
 @Composable
-private fun StudioTopBar(onOpenAbout: () -> Unit) {
+private fun StudioTopBar(
+    threadCount: Int,
+    onOpenSettings: () -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 Brush.horizontalGradient(
-                    listOf(SkybleColors.Bg, Color(0xFF1A0B14), SkybleColors.Bg)
+                    listOf(SkybleColors.Bg, SkybleColors.TopBarTint, SkybleColors.Bg)
                 )
             )
             .statusBarsPadding()
@@ -364,7 +388,7 @@ private fun StudioTopBar(onOpenAbout: () -> Unit) {
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
-                        text = "4K · 4x",
+                        text = if (threadCount > 1) "4K · ${threadCount}x" else "4K · 1x",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = SkybleColors.BrandGlow,
@@ -381,12 +405,12 @@ private fun StudioTopBar(onOpenAbout: () -> Unit) {
             )
         }
         IconButton(
-            onClick = onOpenAbout,
-            modifier = Modifier.testTag("about_button")
+            onClick = onOpenSettings,
+            modifier = Modifier.testTag("settings_button")
         ) {
             Icon(
-                imageVector = Icons.Default.Info,
-                contentDescription = "সম্পর্কে",
+                imageVector = Icons.Default.Settings,
+                contentDescription = "Settings",
                 tint = SkybleColors.Muted
             )
         }
@@ -406,10 +430,10 @@ private fun BottomNavBar(
         tonalElevation = 0.dp
     ) {
         val navItems = listOf(
-            Triple(MainUiState.TAB_SEARCH, "খুঁজুন", Icons.Default.Search),
-            Triple(MainUiState.TAB_STORIES, "স্টোরি", Icons.Default.PhotoLibrary),
-            Triple(MainUiState.TAB_DOWNLOADS, "ডাউনলোড", Icons.Default.Download),
-            Triple(MainUiState.TAB_PLAYER, "প্লেয়ার", Icons.Default.PlayCircle)
+            Triple(MainUiState.TAB_SEARCH, "Search", Icons.Default.Search),
+            Triple(MainUiState.TAB_STORIES, "Stories", ImageVector.vectorResource(R.drawable.ic_photo_library)),
+            Triple(MainUiState.TAB_DOWNLOADS, "Downloads", ImageVector.vectorResource(R.drawable.ic_download)),
+            Triple(MainUiState.TAB_PLAYER, "Player", ImageVector.vectorResource(R.drawable.ic_play_circle))
         )
         navItems.forEach { (tab, label, icon) ->
             NavigationBarItem(
@@ -464,10 +488,10 @@ private fun SideNavRail(
         contentColor = SkybleColors.Ink
     ) {
         val navItems = listOf(
-            Triple(MainUiState.TAB_SEARCH, "খুঁজুন", Icons.Default.Search),
-            Triple(MainUiState.TAB_STORIES, "স্টোরি", Icons.Default.PhotoLibrary),
-            Triple(MainUiState.TAB_DOWNLOADS, "ডাউনলোড", Icons.Default.Download),
-            Triple(MainUiState.TAB_PLAYER, "প্লেয়ার", Icons.Default.PlayCircle)
+            Triple(MainUiState.TAB_SEARCH, "Search", Icons.Default.Search),
+            Triple(MainUiState.TAB_STORIES, "Stories", ImageVector.vectorResource(R.drawable.ic_photo_library)),
+            Triple(MainUiState.TAB_DOWNLOADS, "Downloads", ImageVector.vectorResource(R.drawable.ic_download)),
+            Triple(MainUiState.TAB_PLAYER, "Player", ImageVector.vectorResource(R.drawable.ic_play_circle))
         )
         Spacer(modifier = Modifier.height(16.dp))
         navItems.forEach { (tab, label, icon) ->
@@ -490,7 +514,14 @@ private fun SideNavRail(
                         Icon(icon, contentDescription = label)
                     }
                 },
-                label = { Text(label, fontSize = 11.sp) },
+                label = {
+                    val text = if (tab == MainUiState.TAB_DOWNLOADS && doneCount > 0 && activeCount == 0) {
+                        "$label ($doneCount)"
+                    } else {
+                        label
+                    }
+                    Text(text, fontSize = 11.sp)
+                },
                 colors = NavigationRailItemDefaults.colors(
                     selectedIconColor = SkybleColors.BrandGlow,
                     selectedTextColor = SkybleColors.Ink,
@@ -508,6 +539,7 @@ private fun SideNavRail(
 @Composable
 private fun ExploreDownloadScreen(
     state: MainUiState,
+    threadCount: Int,
     onQueryChanged: (String) -> Unit,
     onClearQuery: () -> Unit,
     onPaste: () -> Unit,
@@ -554,7 +586,7 @@ private fun ExploreDownloadScreen(
                         ) {
                             if (state.queryInput.isEmpty()) {
                                 Text(
-                                    text = "ইউটিউবে সার্চ করুন বা লিংক দিন…",
+                                    text = "Search YouTube or paste a video link…",
                                     fontSize = 14.sp,
                                     color = SkybleColors.Subtle,
                                     maxLines = 1,
@@ -621,13 +653,13 @@ private fun ExploreDownloadScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.ContentPaste,
+                                    imageVector = ImageVector.vectorResource(R.drawable.ic_content_paste),
                                     contentDescription = null,
                                     tint = SkybleColors.Ink,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "পেস্ট",
+                                    text = "Paste",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SkybleColors.Ink
@@ -657,7 +689,7 @@ private fun ExploreDownloadScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "খুঁজুন / ডাউনলোড",
+                                text = "Search / Fetch",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
                             )
@@ -666,14 +698,14 @@ private fun ExploreDownloadScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    val platforms = listOf(
+                        "YouTube 4K" to SkybleColors.BrandSoft,
+                        "Facebook HD" to SkybleColors.SkySoft,
+                        "Instagram Reels" to SkybleColors.BrandSoft,
+                        "TikTok / X" to SkybleColors.SurfaceMuted,
+                        "320 kbps Audio" to SkybleColors.EmeraldSoft
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val platforms = listOf(
-                            "YouTube 4K" to SkybleColors.BrandSoft,
-                            "Facebook HD" to SkybleColors.SkySoft,
-                            "Instagram Reels" to SkybleColors.BrandSoft,
-                            "TikTok / X" to SkybleColors.SurfaceMuted,
-                            "320 kbps Audio" to SkybleColors.EmeraldSoft
-                        )
                         items(platforms) { (label, bg) ->
                             Surface(color = bg, shape = RoundedCornerShape(8.dp)) {
                                 Text(
@@ -718,7 +750,7 @@ private fun ExploreDownloadScreen(
                         CircularProgressIndicator(color = SkybleColors.Brand)
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = state.busyMessage.ifEmpty { "লোড হচ্ছে…" },
+                            text = state.busyMessage.ifEmpty { "Loading…" },
                             color = SkybleColors.Muted,
                             fontSize = 13.sp
                         )
@@ -746,10 +778,15 @@ private fun ExploreDownloadScreen(
             }
         } else if (!state.isBusy && state.resolvedMedia == null) {
             item {
+                val engineNote = if (threadCount > 1) {
+                    "${threadCount}x multi-thread engine"
+                } else {
+                    "Single-thread engine"
+                }
                 StudioEmptyCard(
-                    icon = Icons.Default.Bolt,
-                    title = "যেকোনো ভিডিও সার্চ করুন বা লিংক পেস্ট করুন",
-                    subtitle = "ইউটিউব 4K (2160p), ৩২০ kbps অডিও, ফেসবুক, ইনস্টাগ্রাম ও টিকটক সাপোর্টেড · ৪x মাল্টি-থ্রেড ডাউনলোড"
+                    icon = ImageVector.vectorResource(R.drawable.ic_bolt),
+                    title = "Search any video or paste a link",
+                    subtitle = "Supports YouTube 4K (2160p), 320 kbps audio, Facebook, Instagram, TikTok, SoundCloud & Bandcamp · $engineNote"
                 )
             }
         }
@@ -809,7 +846,7 @@ private fun ResolvedMediaCard(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 PillActionChip(
-                    text = "ভিডিও / অডিও কোয়ালিটি দেখুন (${result.options.size})",
+                    text = "Choose Quality (${result.options.size})",
                     backgroundColor = SkybleColors.Brand,
                     textColor = Color.White,
                     onClick = onOpenOptions
@@ -910,14 +947,14 @@ private fun YouTubeSearchResultCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PillActionChip(
-                        text = "প্লে করুন",
+                        text = "Play",
                         backgroundColor = SkybleColors.SurfaceMuted,
                         textColor = SkybleColors.Ink,
                         modifier = Modifier.weight(1f),
                         onClick = onPlay
                     )
                     PillActionChip(
-                        text = "ডাউনলোড",
+                        text = "Download",
                         backgroundColor = SkybleColors.Brand,
                         textColor = Color.White,
                         modifier = Modifier.weight(1f),
@@ -933,6 +970,8 @@ private fun YouTubeSearchResultCard(
 fun QualityPickerSheetContent(
     result: ResolutionResult,
     audioOnlyFilter: Boolean,
+    threadCount: Int = 4,
+    preferredAudioKbps: Int = 320,
     onToggleFilter: (Boolean) -> Unit,
     onDownload: (StreamOption) -> Unit
 ) {
@@ -964,8 +1003,9 @@ fun QualityPickerSheetContent(
                     color = SkybleColors.BrandSoft,
                     shape = RoundedCornerShape(6.dp)
                 ) {
+                    val threadLabel = if (threadCount > 1) "${threadCount}x Threads" else "1x Thread"
                     Text(
-                        text = "${result.source.displayName} · 4x থ্রেড",
+                        text = "${result.source.displayName} · $threadLabel",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = SkybleColors.BrandGlow,
@@ -994,15 +1034,15 @@ fun QualityPickerSheetContent(
                 .padding(4.dp)
         ) {
             SegmentTab(
-                icon = Icons.Default.Videocam,
-                label = "ভিডিও (${videoOptions.size})",
+                icon = ImageVector.vectorResource(R.drawable.ic_videocam),
+                label = "Video (${videoOptions.size})",
                 selected = !audioOnlyFilter,
                 modifier = Modifier.weight(1f),
                 onClick = { onToggleFilter(false) }
             )
             SegmentTab(
-                icon = Icons.Default.Audiotrack,
-                label = "অডিও (${audioOptions.size})",
+                icon = ImageVector.vectorResource(R.drawable.ic_audiotrack),
+                label = "Audio (${audioOptions.size})",
                 selected = audioOnlyFilter,
                 modifier = Modifier.weight(1f),
                 onClick = { onToggleFilter(true) }
@@ -1014,13 +1054,15 @@ fun QualityPickerSheetContent(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (shown.isEmpty()) {
                 Text(
-                    text = "এই ফরম্যাটে কোনো অপশন নেই",
+                    text = "No streams available in this format",
                     color = SkybleColors.Muted,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(vertical = 12.dp)
                 )
             } else {
                 shown.forEachIndexed { idx, opt ->
+                    val isPreferredAudio = opt.isAudioOnly &&
+                        opt.quality.contains(preferredAudioKbps.toString())
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1033,7 +1075,9 @@ fun QualityPickerSheetContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (opt.isAudioOnly) Icons.Default.Headphones else Icons.Default.Videocam,
+                            imageVector = ImageVector.vectorResource(
+                                if (opt.isAudioOnly) R.drawable.ic_headphones else R.drawable.ic_videocam
+                            ),
                             contentDescription = null,
                             tint = if (opt.isAudioOnly) SkybleColors.Emerald else SkybleColors.BrandGlow,
                             modifier = Modifier.size(22.dp)
@@ -1047,14 +1091,19 @@ fun QualityPickerSheetContent(
                                     fontWeight = FontWeight.Bold,
                                     color = SkybleColors.Ink
                                 )
-                                if (opt.quality.contains("4K") || opt.quality.contains("320")) {
+                                if (opt.quality.contains("4K") || opt.quality.contains("320") || isPreferredAudio) {
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Surface(
                                         color = if (opt.isAudioOnly) SkybleColors.EmeraldSoft else SkybleColors.BrandSoft,
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
+                                        val badgeText = when {
+                                            isPreferredAudio && !opt.quality.contains("320") -> "PREFERRED"
+                                            opt.isAudioOnly -> "ULTRA HQ"
+                                            else -> "4K UHD"
+                                        }
                                         Text(
-                                            text = if (opt.isAudioOnly) "ULTRA HQ" else "4K UHD",
+                                            text = badgeText,
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (opt.isAudioOnly) SkybleColors.Emerald else SkybleColors.BrandGlow,
@@ -1065,13 +1114,13 @@ fun QualityPickerSheetContent(
                             }
                             val sub = buildString {
                                 append(opt.extension.uppercase(Locale.US))
-                                if (opt.isMuxed) append(" · ছবি + অডিও")
+                                if (opt.isMuxed) append(" · Video + Audio")
                                 if (opt.sizeText.isNotEmpty()) append(" · ${opt.sizeText}")
                             }
                             Text(text = sub, fontSize = 12.sp, color = SkybleColors.Muted)
                         }
                         PillActionChip(
-                            text = "নামাও",
+                            text = "Download",
                             backgroundColor = if (opt.isAudioOnly) SkybleColors.Emerald else SkybleColors.Brand,
                             textColor = Color.White,
                             onClick = { onDownload(opt) }
@@ -1113,26 +1162,26 @@ private fun WhatsAppStoriesScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "WhatsApp স্টোরি / স্ট্যাটাস",
+                        text = "WhatsApp Stories / Status",
                         style = MaterialTheme.typography.titleMedium,
                         color = SkybleColors.Ink
                     )
                     Text(
                         text = if (hasAccess) {
-                            "${statuses.size}টি স্টোরি পাওয়া গেছে"
+                            "${statuses.size} stories found"
                         } else {
-                            "Android/media/com.whatsapp/.../.Statuses ফোল্ডার অনুমতি দিন"
+                            "Grant access to Android/media/com.whatsapp/.../.Statuses"
                         },
                         fontSize = 12.sp,
                         color = SkybleColors.Muted
                     )
                 }
                 IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "রিফ্রেশ", tint = SkybleColors.Muted)
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = SkybleColors.Muted)
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 PillActionChip(
-                    text = if (hasAccess) "ফোল্ডার" else "অনুমতি দিন",
+                    text = if (hasAccess) "Folder" else "Grant Access",
                     backgroundColor = SkybleColors.Emerald,
                     textColor = Color.White,
                     onClick = onPickFolder
@@ -1144,9 +1193,9 @@ private fun WhatsAppStoriesScreen(
 
         if (statuses.isEmpty()) {
             StudioEmptyCard(
-                icon = Icons.Default.FolderOpen,
-                title = if (hasAccess) "কোনো WhatsApp স্টোরি পাওয়া যায়নি" else "WhatsApp স্টোরি দেখতে ফোল্ডার সিলেক্ট করুন",
-                subtitle = "প্রথমে WhatsApp-এ যেকোনো স্টোরি দেখুন, তারপর এখানে 'অনুমতি দিন' চেপে .Statuses ফোল্ডারটি অনুমোদন করুন"
+                icon = ImageVector.vectorResource(R.drawable.ic_folder_open),
+                title = if (hasAccess) "No WhatsApp stories found" else "Select folder to view WhatsApp stories",
+                subtitle = "View a status in WhatsApp first, then tap 'Grant Access' and select the .Statuses folder."
             )
         } else {
             LazyVerticalGrid(
@@ -1220,7 +1269,7 @@ private fun WhatsAppStoriesScreen(
                                     color = SkybleColors.Muted
                                 )
                                 PillActionChip(
-                                    text = "সেভ",
+                                    text = "Save",
                                     backgroundColor = SkybleColors.EmeraldSoft,
                                     textColor = SkybleColors.Emerald,
                                     onClick = { onSaveItem(item) }
@@ -1242,6 +1291,7 @@ private fun DownloadsScreen(
     activeJobs: List<DownloadJob>,
     failedJobs: List<DownloadJob>,
     doneJobs: List<DownloadJob>,
+    folderLabel: String,
     onSelectSubTab: (Int) -> Unit,
     onCancelJob: (DownloadJob) -> Unit,
     onRemoveJob: (DownloadJob) -> Unit,
@@ -1265,15 +1315,15 @@ private fun DownloadsScreen(
                 .padding(4.dp)
         ) {
             SegmentTab(
-                icon = Icons.Default.Bolt,
-                label = "চলছে (${activeJobs.size + failedJobs.size})",
+                icon = ImageVector.vectorResource(R.drawable.ic_bolt),
+                label = "Active (${activeJobs.size + failedJobs.size})",
                 selected = subTab == 0,
                 modifier = Modifier.weight(1f).testTag("downloads_tab_running"),
                 onClick = { onSelectSubTab(0) }
             )
             SegmentTab(
-                icon = Icons.Default.Download,
-                label = "সম্পন্ন (${doneJobs.size})",
+                icon = ImageVector.vectorResource(R.drawable.ic_download),
+                label = "Completed (${doneJobs.size})",
                 selected = subTab == 1,
                 modifier = Modifier.weight(1f).testTag("downloads_tab_done"),
                 onClick = { onSelectSubTab(1) }
@@ -1291,12 +1341,12 @@ private fun DownloadsScreen(
                 if (activeJobs.isEmpty() && failedJobs.isEmpty()) {
                     item {
                         StudioEmptyCard(
-                            icon = Icons.Default.Download,
-                            title = "এখন কিছু নামছে না",
+                            icon = ImageVector.vectorResource(R.drawable.ic_download),
+                            title = "No active downloads",
                             subtitle = if (doneJobs.isNotEmpty()) {
-                                "নামানো ফাইলগুলো 'সম্পন্ন' ট্যাবে আছে"
+                                "Your saved files are in the Completed tab"
                             } else {
-                                "খুঁজুন ট্যাবে সার্চ বা লিংক দিয়ে শুরু করো"
+                                "Search or paste a video link in the Search tab to begin"
                             }
                         )
                     }
@@ -1307,7 +1357,7 @@ private fun DownloadsScreen(
                     if (failedJobs.isNotEmpty()) {
                         item {
                             Text(
-                                text = "শেষ হয়নি",
+                                text = "Incomplete",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SkybleColors.Muted,
                                 modifier = Modifier.padding(start = 4.dp, top = 4.dp)
@@ -1322,9 +1372,9 @@ private fun DownloadsScreen(
                 if (doneJobs.isEmpty()) {
                     item {
                         StudioEmptyCard(
-                            icon = Icons.Default.LibraryMusic,
-                            title = "এখনো কিছু নামানো হয়নি",
-                            subtitle = "নামানো ভিডিও ও অডিও এখানে জমা থাকবে"
+                            icon = ImageVector.vectorResource(R.drawable.ic_library_music),
+                            title = "Nothing downloaded yet",
+                            subtitle = "Completed videos and audio tracks will appear here"
                         )
                     }
                 } else {
@@ -1334,13 +1384,15 @@ private fun DownloadsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${doneJobs.size}টি ফাইল · Downloads ফোল্ডারে",
+                                text = "${doneJobs.size} files · $folderLabel",
                                 fontSize = 12.sp,
                                 color = SkybleColors.Muted,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             PillActionChip(
-                                text = "তালিকা মুছুন",
+                                text = "Clear List",
                                 backgroundColor = SkybleColors.SurfaceMuted,
                                 textColor = SkybleColors.Muted,
                                 modifier = Modifier.testTag("clear_done_button"),
@@ -1394,7 +1446,7 @@ private fun ActiveJobCard(
                         if (!failed && job.threadCount > 1) {
                             Surface(color = SkybleColors.SkySoft, shape = RoundedCornerShape(6.dp)) {
                                 Text(
-                                    text = "${job.threadCount}x থ্রেড",
+                                    text = "${job.threadCount}x Threads",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SkybleColors.Sky,
@@ -1430,7 +1482,7 @@ private fun ActiveJobCard(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 PillActionChip(
-                    text = if (failed) "বাদ দাও" else "বাতিল",
+                    text = if (failed) "Remove" else "Cancel",
                     backgroundColor = if (failed) SkybleColors.SurfaceMuted else SkybleColors.BadSoft,
                     textColor = if (failed) SkybleColors.Muted else SkybleColors.Bad,
                     onClick = onAction
@@ -1477,7 +1529,7 @@ private fun ActiveJobCard(
             } else {
                 Spacer(modifier = Modifier.height(10.dp))
                 PillActionChip(
-                    text = "আবার চেষ্টা",
+                    text = "Retry",
                     backgroundColor = SkybleColors.BrandSoft,
                     textColor = SkybleColors.BrandGlow,
                     onClick = onRetry
@@ -1519,7 +1571,9 @@ private fun DoneJobCard(
                         )
                     } else {
                         Icon(
-                            imageVector = if (job.isAudio) Icons.Default.Headphones else Icons.Default.Videocam,
+                            imageVector = ImageVector.vectorResource(
+                                if (job.isAudio) R.drawable.ic_headphones else R.drawable.ic_videocam
+                            ),
                             contentDescription = null,
                             tint = if (job.isAudio) SkybleColors.Emerald else SkybleColors.BrandGlow
                         )
@@ -1558,14 +1612,14 @@ private fun DoneJobCard(
             ) {
                 if (!job.mimeType.startsWith("image/")) {
                     PillActionChip(
-                        text = "প্লে করুন",
+                        text = "Play",
                         backgroundColor = SkybleColors.Brand,
                         textColor = Color.White,
                         onClick = onPlay
                     )
                 }
                 PillActionChip(
-                    text = "বাইরে খুলুন",
+                    text = "Open External",
                     backgroundColor = SkybleColors.SurfaceMuted,
                     textColor = SkybleColors.Ink,
                     onClick = onOpenExternal
@@ -1574,7 +1628,7 @@ private fun DoneJobCard(
                 IconButton(onClick = onRemove) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "তালিকা থেকে সরাও",
+                        contentDescription = "Remove from list",
                         tint = SkybleColors.Muted,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1619,19 +1673,19 @@ private fun PlayerLibraryScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "ইন-বিল্ট ভিডিও ও অডিও প্লেয়ার",
+                        text = "Built-In Video & Audio Player",
                         style = MaterialTheme.typography.titleMedium,
                         color = SkybleColors.Ink
                     )
                     Text(
-                        text = "জেশ্চার কন্ট্রোল, স্পিড, PiP, স্লিপ টাইমার ও অডিও স্টুডিও",
+                        text = "Gesture controls, playback speed, PiP, sleep timer & audio studio",
                         fontSize = 12.sp,
                         color = SkybleColors.Muted
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 PillActionChip(
-                    text = "ফাইল খুলুন",
+                    text = "Open File",
                     backgroundColor = SkybleColors.Brand,
                     textColor = Color.White,
                     onClick = onPickLocalFile
@@ -1650,22 +1704,22 @@ private fun PlayerLibraryScreen(
                 .padding(4.dp)
         ) {
             SegmentTab(
-                icon = Icons.Default.PlayCircle,
-                label = "সব (${playable.size})",
+                icon = ImageVector.vectorResource(R.drawable.ic_play_circle),
+                label = "All (${playable.size})",
                 selected = filter == 0,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelectFilter(0) }
             )
             SegmentTab(
-                icon = Icons.Default.Videocam,
-                label = "ভিডিও",
+                icon = ImageVector.vectorResource(R.drawable.ic_videocam),
+                label = "Video",
                 selected = filter == 1,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelectFilter(1) }
             )
             SegmentTab(
-                icon = Icons.Default.Headphones,
-                label = "অডিও",
+                icon = ImageVector.vectorResource(R.drawable.ic_headphones),
+                label = "Audio",
                 selected = filter == 2,
                 modifier = Modifier.weight(1f),
                 onClick = { onSelectFilter(2) }
@@ -1676,9 +1730,9 @@ private fun PlayerLibraryScreen(
 
         if (filtered.isEmpty()) {
             StudioEmptyCard(
-                icon = Icons.Default.PlayCircle,
-                title = "প্লে করার জন্য কোনো মিডিয়া নেই",
-                subtitle = "ডাউনলোড করা ভিডিও/অডিও এখানে দেখাবে অথবা 'ফাইল খুলুন' চেপে ফোনের যেকোনো মিডিয়া চালান"
+                icon = ImageVector.vectorResource(R.drawable.ic_play_circle),
+                title = "No playable media yet",
+                subtitle = "Downloaded videos & audio appear here, or tap 'Open File' to play media from device storage."
             )
         } else {
             LazyColumn(
@@ -1715,7 +1769,11 @@ private fun PlayerLibraryScreen(
                                     )
                                 } else {
                                     Icon(
-                                        imageVector = if (job.isAudio) Icons.Default.Headphones else Icons.Default.PlayArrow,
+                                        imageVector = if (job.isAudio) {
+                                            ImageVector.vectorResource(R.drawable.ic_headphones)
+                                        } else {
+                                            Icons.Default.PlayArrow
+                                        },
                                         contentDescription = null,
                                         tint = if (job.isAudio) SkybleColors.Emerald else SkybleColors.BrandGlow
                                     )

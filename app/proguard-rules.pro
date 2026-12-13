@@ -1,4 +1,9 @@
 -keep class org.schabi.newpipe.** { *; }
 -keep class org.mozilla.javascript.** { *; }
+-keep class org.mozilla.classfile.ClassFileWriter
+-dontwarn org.mozilla.javascript.tools.**
 -keep class org.jsoup.** { *; }
 -keep class com.grack.nanojson.** { *; }
+-dontwarn javax.annotation.**
+-dontwarn okio.**
+-dontwarn okhttp3.**
