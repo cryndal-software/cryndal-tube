@@ -1,13 +1,13 @@
-Skyble Tube
-Copyright (c) 2026 Mamun
-https://github.com/Mamun015/skyble-tube
+Cryndal Tube
+Copyright (c) 2026 Cryndal Software
+https://github.com/cryndal-software/cryndal-tube
 
-Skyble Tube is free software: you can redistribute it and/or modify it
+Cryndal Tube is free software: you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the
 Free Software Foundation, either version 3 of the License, or (at your
 option) any later version.
 
-Skyble Tube is distributed in the hope that it will be useful, but
+Cryndal Tube is distributed in the hope that it will be useful, but
 WITHOUT ANY WARRANTY; without even the implied warranty of
 MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
 General Public License for more details.
@@ -17,9 +17,9 @@ at https://www.gnu.org/licenses/gpl-3.0.txt.
 
 Because this app links NewPipeExtractor, the app as distributed is
 licensed GPL-3.0-or-later. The corresponding source code of this app is
-available in the Skyble browser repository:
+available in the Cryndal Tube repository:
 
-    https://github.com/Mamun015/skyble-browser
+    https://github.com/cryndal-software/cryndal-tube
 
 
 Bundled component: NewPipeExtractor
@@ -46,7 +46,7 @@ Trademark
 ---------
 
 The name "NewPipe", the NewPipe logo and the NewPipe icon belong to the
-NewPipe e.V. This app does not use any of them: it is named Skyble Tube,
+NewPipe e.V. This app does not use any of them: it is named Cryndal Tube,
 it has its own icon, and it does not claim to be an official NewPipe
 product or to be endorsed by the NewPipe project. See NewPipe's
 trademark policy at https://github.com/TeamNewPipe/NewPipeExtractor
