@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import androidx.compose.runtime.Immutable
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ enum class AppThemeMode(val label: String) {
     SYSTEM("System Default")
 }
 
+@Immutable
 data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val multiThreadEnabled: Boolean = true,

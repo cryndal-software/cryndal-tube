@@ -1,5 +1,7 @@
 package com.skyble.tube.model
 
+import androidx.compose.runtime.Immutable
+
 enum class MediaSource(val displayName: String) {
     YOUTUBE("YouTube"),
     FACEBOOK("Facebook"),
@@ -9,6 +11,7 @@ enum class MediaSource(val displayName: String) {
     WEB("Web")
 }
 
+@Immutable
 data class StreamOption(
     val url: String,
     val quality: String,
@@ -23,6 +26,7 @@ data class StreamOption(
     val isMuxed: Boolean get() = !isAudioOnly && audioUrl.isNotEmpty()
 }
 
+@Immutable
 data class ResolutionResult(
     val title: String,
     val options: List<StreamOption>,
@@ -34,6 +38,7 @@ data class ResolutionResult(
     val pageUrl: String = ""
 )
 
+@Immutable
 data class SearchVideoItem(
     val videoId: String,
     val url: String,
@@ -44,12 +49,14 @@ data class SearchVideoItem(
     val viewCount: Long
 )
 
+@Immutable
 data class PlayerQualityOption(
     val label: String,
     val videoUrl: String,
     val audioUrl: String = ""
 )
 
+@Immutable
 data class PlayerMediaItem(
     val uri: String,
     val audioUri: String = "",
@@ -62,6 +69,7 @@ data class PlayerMediaItem(
     val currentQualityLabel: String = ""
 )
 
+@Immutable
 data class DownloadJob(
     val id: String = "",
     val title: String = "",

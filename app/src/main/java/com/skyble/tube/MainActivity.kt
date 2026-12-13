@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.Display
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -16,7 +17,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.skyble.tube.data.AppThemeMode
@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestHighestRefreshRate()
         clearAppBrightnessOverride()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -86,7 +87,7 @@ class MainActivity : ComponentActivity() {
                 AppThemeMode.SYSTEM -> systemDark
             }
 
-            SideEffect {
+            LaunchedEffect(isDark) {
                 enableEdgeToEdge(
                     statusBarStyle = if (isDark) {
                         SystemBarStyle.dark(Color.TRANSPARENT)
@@ -169,6 +170,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        requestHighestRefreshRate()
         if (viewModel.uiState.value.activePlayer == null) {
             clearAppBrightnessOverride()
         }
@@ -178,6 +180,48 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         viewModel.handleIncomingIntent(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestHighestRefreshRate() {
+        try {
+            val display: Display = if (Build.VERSION.SDK_INT >= 30) {
+                display ?: windowManager.defaultDisplay
+            } else {
+                windowManager.defaultDisplay
+            } ?: return
+
+            val lp = window.attributes
+            if (Build.VERSION.SDK_INT >= 23) {
+                val activeMode = display.mode
+                val bestMode = display.supportedModes
+                    .filter {
+                        it.physicalWidth == activeMode.physicalWidth &&
+                            it.physicalHeight == activeMode.physicalHeight
+                    }
+                    .maxByOrNull { it.refreshRate }
+                    ?: display.supportedModes.maxByOrNull { it.refreshRate }
+                if (bestMode != null) {
+                    var changed = false
+                    if (lp.preferredDisplayModeId != bestMode.modeId) {
+                        lp.preferredDisplayModeId = bestMode.modeId
+                        changed = true
+                    }
+                    if (lp.preferredRefreshRate != bestMode.refreshRate) {
+                        lp.preferredRefreshRate = bestMode.refreshRate
+                        changed = true
+                    }
+                    if (changed) window.attributes = lp
+                }
+            } else {
+                val bestRate = display.supportedRefreshRates.maxOrNull() ?: return
+                if (lp.preferredRefreshRate != bestRate) {
+                    lp.preferredRefreshRate = bestRate
+                    window.attributes = lp
+                }
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun clearAppBrightnessOverride() {

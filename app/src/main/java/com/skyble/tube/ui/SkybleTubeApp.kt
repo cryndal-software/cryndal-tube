@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -197,7 +198,16 @@ fun SkybleTubeApp(
                     ) {
                         when (state.selectedTab) {
                             MainUiState.TAB_SEARCH -> ExploreDownloadScreen(
-                                state = state,
+                                queryInput = state.queryInput,
+                                statusText = state.statusText,
+                                statusBad = state.statusBad,
+                                isBusy = state.isBusy,
+                                busyMessage = state.busyMessage,
+                                searchResults = state.searchResults,
+                                recommendedFeed = state.recommendedFeed,
+                                isLoadingFeed = state.isLoadingFeed,
+                                selectedFeedCategory = state.selectedFeedCategory,
+                                resolvedMedia = state.resolvedMedia,
                                 threadCount = activeThreads,
                                 onQueryChanged = onQueryChanged,
                                 onClearQuery = onClearQuery,
@@ -342,14 +352,21 @@ private fun StudioTopBar(
     threadCount: Int,
     onOpenSettings: () -> Unit
 ) {
+    val bgColor = SkybleColors.Bg
+    val tintColor = SkybleColors.TopBarTint
+    val brandColor = SkybleColors.Brand
+    val brandDeep = SkybleColors.BrandDeep
+    val topBarBrush = remember(bgColor, tintColor) {
+        Brush.horizontalGradient(listOf(bgColor, tintColor, bgColor))
+    }
+    val logoBrush = remember(brandColor, brandDeep) {
+        Brush.linearGradient(listOf(brandColor, brandDeep))
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                Brush.horizontalGradient(
-                    listOf(SkybleColors.Bg, SkybleColors.TopBarTint, SkybleColors.Bg)
-                )
-            )
+            .background(topBarBrush)
             .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -358,9 +375,7 @@ private fun StudioTopBar(
             modifier = Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(
-                    Brush.linearGradient(listOf(SkybleColors.Brand, SkybleColors.BrandDeep))
-                ),
+                .background(logoBrush),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -538,7 +553,16 @@ private fun SideNavRail(
 
 @Composable
 private fun ExploreDownloadScreen(
-    state: MainUiState,
+    queryInput: String,
+    statusText: String,
+    statusBad: Boolean,
+    isBusy: Boolean,
+    busyMessage: String,
+    searchResults: List<SearchVideoItem>,
+    recommendedFeed: List<SearchVideoItem>,
+    isLoadingFeed: Boolean,
+    selectedFeedCategory: String,
+    resolvedMedia: ResolutionResult?,
     threadCount: Int,
     onQueryChanged: (String) -> Unit,
     onClearQuery: () -> Unit,
@@ -559,7 +583,7 @@ private fun ExploreDownloadScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "search_header", contentType = "search_header") {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = SkybleColors.Surface,
@@ -586,7 +610,7 @@ private fun ExploreDownloadScreen(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.CenterStart
                         ) {
-                            if (state.queryInput.isEmpty()) {
+                            if (queryInput.isEmpty()) {
                                 Text(
                                     text = "Search YouTube or paste a video link…",
                                     fontSize = 14.sp,
@@ -596,7 +620,7 @@ private fun ExploreDownloadScreen(
                                 )
                             }
                             BasicTextField(
-                                value = state.queryInput,
+                                value = queryInput,
                                 onValueChange = onQueryChanged,
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -616,7 +640,7 @@ private fun ExploreDownloadScreen(
                                     .testTag("link_input")
                             )
                         }
-                        if (state.queryInput.isNotEmpty()) {
+                        if (queryInput.isNotEmpty()) {
                             IconButton(
                                 onClick = onClearQuery,
                                 modifier = Modifier.size(28.dp)
@@ -724,12 +748,12 @@ private fun ExploreDownloadScreen(
             }
         }
 
-        if (state.statusText.isNotEmpty()) {
-            item {
+        if (statusText.isNotEmpty()) {
+            item(key = "status_banner", contentType = "status_banner") {
                 Text(
-                    text = state.statusText,
+                    text = statusText,
                     fontSize = 13.sp,
-                    color = if (state.statusBad) SkybleColors.Bad else SkybleColors.Muted,
+                    color = if (statusBad) SkybleColors.Bad else SkybleColors.Muted,
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
                         .testTag("status_text")
@@ -737,8 +761,8 @@ private fun ExploreDownloadScreen(
             }
         }
 
-        if (state.isBusy) {
-            item {
+        if (isBusy) {
+            item(key = "busy_card", contentType = "busy_card") {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = SkybleColors.Surface,
@@ -752,7 +776,7 @@ private fun ExploreDownloadScreen(
                         CircularProgressIndicator(color = SkybleColors.Brand)
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = state.busyMessage.ifEmpty { "Loading…" },
+                            text = busyMessage.ifEmpty { "Loading…" },
                             color = SkybleColors.Muted,
                             fontSize = 13.sp
                         )
@@ -761,8 +785,8 @@ private fun ExploreDownloadScreen(
             }
         }
 
-        state.resolvedMedia?.let { res ->
-            item {
+        resolvedMedia?.let { res ->
+            item(key = "resolved_media", contentType = "resolved_media") {
                 ResolvedMediaCard(
                     result = res,
                     onOpenOptions = onOpenCurrentQualitySheet
@@ -770,15 +794,15 @@ private fun ExploreDownloadScreen(
             }
         }
 
-        if (state.searchResults.isNotEmpty()) {
-            item {
+        if (searchResults.isNotEmpty()) {
+            item(key = "search_results_header", contentType = "section_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Search Results (${state.searchResults.size})",
+                        text = "Search Results (${searchResults.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = SkybleColors.Ink
                     )
@@ -790,15 +814,19 @@ private fun ExploreDownloadScreen(
                     )
                 }
             }
-            items(state.searchResults, key = { it.videoId }) { item ->
+            items(
+                items = searchResults,
+                key = { it.videoId },
+                contentType = { "video_card" }
+            ) { item ->
                 YouTubeSearchResultCard(
                     item = item,
                     onPlay = { onPlaySearchItem(item) },
                     onDownload = { onResolveSearchItem(item) }
                 )
             }
-        } else if (!state.isBusy && state.resolvedMedia == null) {
-            item {
+        } else if (!isBusy && resolvedMedia == null) {
+            item(key = "feed_header", contentType = "section_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -812,7 +840,7 @@ private fun ExploreDownloadScreen(
                                 color = SkybleColors.Ink
                             )
                             Text(
-                                text = "YouTube · ${state.selectedFeedCategory} · ${threadCount}x engine",
+                                text = "YouTube · $selectedFeedCategory · ${threadCount}x engine",
                                 fontSize = 11.sp,
                                 color = SkybleColors.Muted
                             )
@@ -831,8 +859,8 @@ private fun ExploreDownloadScreen(
 
                     val categories = listOf("Trending", "Music", "Gaming", "Tech", "Movies", "News")
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(categories) { cat ->
-                            val selected = state.selectedFeedCategory == cat
+                        items(categories, key = { it }) { cat ->
+                            val selected = selectedFeedCategory == cat
                             Surface(
                                 color = if (selected) SkybleColors.Brand else SkybleColors.Surface,
                                 shape = RoundedCornerShape(18.dp),
@@ -858,8 +886,8 @@ private fun ExploreDownloadScreen(
                 }
             }
 
-            if (state.isLoadingFeed && state.recommendedFeed.isEmpty()) {
-                item {
+            if (isLoadingFeed && recommendedFeed.isEmpty()) {
+                item(key = "feed_loading", contentType = "busy_card") {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = SkybleColors.Surface,
@@ -880,8 +908,12 @@ private fun ExploreDownloadScreen(
                         }
                     }
                 }
-            } else if (state.recommendedFeed.isNotEmpty()) {
-                items(state.recommendedFeed, key = { "feed_${it.videoId}" }) { item ->
+            } else if (recommendedFeed.isNotEmpty()) {
+                items(
+                    items = recommendedFeed,
+                    key = { "feed_${it.videoId}" },
+                    contentType = { "video_card" }
+                ) { item ->
                     YouTubeSearchResultCard(
                         item = item,
                         onPlay = { onPlaySearchItem(item) },

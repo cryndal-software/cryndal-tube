@@ -38,6 +38,8 @@ object DownloadCoordinator {
 
     private val tasks = ConcurrentHashMap<String, MuxerEngine.Task>()
     private val lastSave = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var lastUiRefreshMs = 0L
 
     private val _activeJobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val activeJobs: StateFlow<List<DownloadJob>> = _activeJobs.asStateFlow()
@@ -161,7 +163,11 @@ object DownloadCoordinator {
                         state = DownloadJob.STATE_RUNNING
                     )
                     persistThrottled(s, updated)
-                    refreshLists()
+                    val now = System.currentTimeMillis()
+                    if (now - lastUiRefreshMs >= 180L) {
+                        lastUiRefreshMs = now
+                        refreshLists()
+                    }
                 }
 
                 override fun done(uri: String, name: String, bytes: Long) {

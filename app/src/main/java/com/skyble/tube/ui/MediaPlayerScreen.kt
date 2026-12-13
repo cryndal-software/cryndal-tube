@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -147,7 +148,7 @@ fun MediaPlayerOverlay(
     val currentItem = playlist.getOrNull(currentIndex) ?: return
 
     var audioStudioMode by remember(currentItem.uri) { mutableStateOf(currentItem.isAudio) }
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by remember { mutableStateOf(!currentItem.isAudio) }
     var rotationMode by remember { mutableStateOf(PlayerRotationMode.AUTO) }
     var isLocked by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -217,6 +218,7 @@ fun MediaPlayerOverlay(
     val exoPlayer = remember(mediaSourceFactory) {
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .build().apply {
                 playWhenReady = true
             }
@@ -280,6 +282,9 @@ fun MediaPlayerOverlay(
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 val lp = activity.window.attributes
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                if (Build.VERSION.SDK_INT >= 28) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
                 activity.window.attributes = lp
                 activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
@@ -399,15 +404,17 @@ fun MediaPlayerOverlay(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    // Position ticker + A-B loop enforcement
-    LaunchedEffect(exoPlayer, loopPointA, loopPointB) {
+    // Position ticker + A-B loop enforcement (skip UI state ticks when controls are hidden)
+    LaunchedEffect(exoPlayer, loopPointA, loopPointB, controlsVisible) {
         while (true) {
-            if (!userSeeking) {
+            if (!userSeeking && (controlsVisible || loopPointA >= 0L)) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration.coerceAtLeast(0L)
-                currentPosition = pos
-                duration = dur
-                seekSliderPos = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+                if (controlsVisible) {
+                    currentPosition = pos
+                    duration = dur
+                    seekSliderPos = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+                }
                 if (loopPointA >= 0L && loopPointB > loopPointA + 500L && pos >= loopPointB) {
                     exoPlayer.seekTo(loopPointA)
                 }
@@ -481,7 +488,7 @@ fun MediaPlayerOverlay(
         }
     }
 
-    // Fullscreen system bars + Auto / Manual rotation handling
+    // Immersive fullscreen system bars + display cutout + Auto/Manual rotation handling
     LaunchedEffect(isFullscreen, rotationMode, audioStudioMode) {
         if (activity != null) {
             activity.requestedOrientation = if (audioStudioMode) {
@@ -491,6 +498,18 @@ fun MediaPlayerOverlay(
                     PlayerRotationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
                     PlayerRotationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     PlayerRotationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 28) {
+                val lp = activity.window.attributes
+                val targetCutout = if (isFullscreen && !audioStudioMode) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+                if (lp.layoutInDisplayCutoutMode != targetCutout) {
+                    lp.layoutInDisplayCutoutMode = targetCutout
+                    activity.window.attributes = lp
                 }
             }
             val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
@@ -509,12 +528,6 @@ fun MediaPlayerOverlay(
             showSubtitleSheet -> showSubtitleSheet = false
             showQualitySheet -> showQualitySheet = false
             showQueueSheet -> showQueueSheet = false
-            isFullscreen -> {
-                isFullscreen = false
-                if (rotationMode == PlayerRotationMode.LANDSCAPE) {
-                    rotationMode = PlayerRotationMode.AUTO
-                }
-            }
             else -> onClose()
         }
     }
@@ -696,19 +709,9 @@ fun MediaPlayerOverlay(
                         )
                     }
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            player = exoPlayer
-                            this.resizeMode = resizeMode
-                        }
-                    },
-                    update = { view ->
-                        view.player = exoPlayer
-                        view.resizeMode = resizeMode
-                    },
-                    modifier = Modifier.fillMaxSize()
+                PlayerVideoSurface(
+                    exoPlayer = exoPlayer,
+                    resizeMode = resizeMode
                 )
 
                 if (isBuffering && playerErrorMsg == null) {
@@ -886,7 +889,13 @@ fun MediaPlayerOverlay(
                                         )
                                     )
                                 )
-                                .then(if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                .then(
+                                    if (!isFullscreen) {
+                                        Modifier.statusBarsPadding().navigationBarsPadding()
+                                    } else {
+                                        Modifier.displayCutoutPadding().padding(horizontal = 10.dp, vertical = 6.dp)
+                                    }
+                                )
                         ) {
                             // Top Cinema Bar
                             Row(
@@ -897,16 +906,7 @@ fun MediaPlayerOverlay(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
-                                    onClick = {
-                                        if (isFullscreen) {
-                                            isFullscreen = false
-                                            if (rotationMode == PlayerRotationMode.LANDSCAPE) {
-                                                rotationMode = PlayerRotationMode.AUTO
-                                            }
-                                        } else {
-                                            onClose()
-                                        }
-                                    },
+                                    onClick = onClose,
                                     modifier = Modifier.testTag("player_back_button")
                                 ) {
                                     Icon(
@@ -1374,19 +1374,25 @@ fun MediaPlayerOverlay(
 
                                     IconButton(
                                         onClick = {
-                                            val nextFs = !isFullscreen
-                                            isFullscreen = nextFs
-                                            if (nextFs && rotationMode == PlayerRotationMode.PORTRAIT) {
+                                            if (isCurrentlyLandscape) {
+                                                rotationMode = PlayerRotationMode.PORTRAIT
+                                                hudMessage = "Portrait Immersive"
+                                            } else {
                                                 rotationMode = PlayerRotationMode.LANDSCAPE
-                                            } else if (!nextFs && rotationMode == PlayerRotationMode.LANDSCAPE) {
-                                                rotationMode = PlayerRotationMode.AUTO
+                                                isFullscreen = true
+                                                hudMessage = "Landscape Fullscreen"
                                             }
+                                            hudLevel = -1f
                                         },
                                         modifier = Modifier.testTag("player_fullscreen_button")
                                     ) {
                                         Icon(
-                                            imageVector = if (isFullscreen) ImageVector.vectorResource(R.drawable.ic_fullscreen_exit) else ImageVector.vectorResource(R.drawable.ic_fullscreen),
-                                            contentDescription = "Fullscreen",
+                                            imageVector = if (isCurrentlyLandscape) {
+                                                ImageVector.vectorResource(R.drawable.ic_fullscreen_exit)
+                                            } else {
+                                                ImageVector.vectorResource(R.drawable.ic_fullscreen)
+                                            },
+                                            contentDescription = "Toggle Landscape Fullscreen",
                                             tint = Color.White
                                         )
                                     }
@@ -1497,6 +1503,32 @@ fun MediaPlayerOverlay(
             )
         }
     }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PlayerVideoSurface(
+    exoPlayer: ExoPlayer,
+    resizeMode: Int
+) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                useController = false
+                player = exoPlayer
+                this.resizeMode = resizeMode
+            }
+        },
+        update = { view ->
+            if (view.player !== exoPlayer) {
+                view.player = exoPlayer
+            }
+            if (view.resizeMode != resizeMode) {
+                view.resizeMode = resizeMode
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
 }
 
 private fun extractTrackChoices(tracks: Tracks, trackType: Int): List<MediaTrackChoice> {

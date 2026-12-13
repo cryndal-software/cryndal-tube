@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cryndal Tube</string>
+    <string name="player_app_name">Cryndal Player</string>
     <string name="app_subtitle">YouTube · Facebook · Instagram · TikTok · Player</string>
     <string name="settings_label">Settings</string>
     <string name="about_label">About</string>
