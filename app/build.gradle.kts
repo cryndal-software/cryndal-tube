@@ -8,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aistudio.skybletube.qx7m2k"
+        applicationId = "com.cryndal.tube"
         minSdk = 21
         targetSdk = 36
         versionCode = 12
@@ -22,10 +22,27 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+
+        // Release key: cryndal-release.jks (alias "cryndal").
+        // In CI the keystore and passwords come from repository secrets; locally
+        // drop the .jks in the repo root and/or export the same variables.
+        val releaseStore = System.getenv("CRYNDAL_KEYSTORE")
+            ?: rootProject.file("cryndal-release.jks").takeIf { it.exists() }?.absolutePath
+        if (releaseStore != null) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = System.getenv("CRYNDAL_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("CRYNDAL_KEY_ALIAS") ?: "cryndal"
+                keyPassword = System.getenv("CRYNDAL_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
+            if (signingConfigs.findByName("release") != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
