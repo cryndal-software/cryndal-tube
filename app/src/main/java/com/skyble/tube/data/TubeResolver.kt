@@ -29,12 +29,12 @@ object TubeResolver {
     const val ANDROID_UA =
         "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
     const val VR_UA =
-        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12; en_US; " +
+        "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12; en_US; " +
             "Quest 3 Build/SQ3A.220605.009.A1) gzip"
     const val TS_UA =
         "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
     const val IOS_UA =
-        "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)"
+        "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)"
 
     private val HOSTS = arrayOf(
         "https://api.piped.private.coffee",
@@ -173,15 +173,16 @@ object TubeResolver {
     }
 
     /**
-     * Collects stream lists from multiple independent clients/frontends (ANDROID_VR first)
-     * so download recovery can switch clients immediately if one returns HTTP 403.
+     * Collects stream lists from independent YouTube InnerTube clients (ANDROID_VR, IOS,
+     * ANDROID_TESTSUITE, ANDROID) so download recovery can switch clients cleanly on HTTP 403/404.
      */
     fun resolveAllCandidateLists(id: String?): List<List<StreamOption>> {
         if (id == null || id.length != 11) return emptyList()
-        val lists = ArrayList<List<StreamOption>>(5)
+        val lists = ArrayList<List<StreamOption>>(4)
         val vd = visitorData()
         val clients = arrayOf(
-            arrayOf(vrClient(), "28", "1.60.19", VR_UA),
+            arrayOf(vrClient(vd), "28", "1.61.48", VR_UA),
+            arrayOf(iosClient(vd), "5", "20.10.4", IOS_UA),
             arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
             arrayOf(androidClient(vd), "3", "20.10.38", ANDROID_UA)
         )
@@ -192,45 +193,57 @@ object TubeResolver {
             } catch (_: Exception) {
             }
         }
-        val pipedOut = ArrayList<StreamOption>()
-        for (host in HOSTS.take(2)) {
-            if (tryPiped(host, id, pipedOut)) {
-                lists.add(pipedOut)
-                break
-            }
-        }
-        val invOut = ArrayList<StreamOption>()
-        for (host in INV_HOSTS.take(2)) {
-            if (tryInvidious(host, id, invOut)) {
-                lists.add(invOut)
-                break
-            }
-        }
         return lists
+    }
+
+    fun resolveFrontendFallback(id: String?): List<StreamOption> {
+        if (id == null || id.length != 11) return emptyList()
+        val out = ArrayList<StreamOption>()
+        for (host in HOSTS.take(2)) {
+            if (tryPiped(host, id, out)) return out
+        }
+        for (host in INV_HOSTS.take(2)) {
+            if (tryInvidious(host, id, out)) return out
+        }
+        return out
+    }
+
+    private fun deviceCountry(): String {
+        val c = Locale.getDefault().country
+        return if (c.length == 2) c.uppercase(Locale.US) else "US"
     }
 
     private fun androidClient(visitor: String?): String =
         "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.10.38\"," +
             "\"androidSdkVersion\":34,\"osName\":\"Android\",\"osVersion\":\"14\"," +
-            "\"hl\":\"en\",\"gl\":\"US\",\"utcOffsetMinutes\":0" +
+            "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
             (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
-    private fun vrClient(): String =
-        "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.60.19\"," +
+    private fun vrClient(visitor: String?): String =
+        "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.61.48\"," +
             "\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\"," +
             "\"osName\":\"Android\",\"osVersion\":\"12\",\"androidSdkVersion\":32," +
-            "\"hl\":\"en\",\"gl\":\"US\",\"utcOffsetMinutes\":0}"
+            "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
+            (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
+
+    private fun iosClient(visitor: String?): String =
+        "{\"clientName\":\"IOS\",\"clientVersion\":\"20.10.4\"," +
+            "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\"," +
+            "\"osName\":\"iPhone\",\"osVersion\":\"18.3.2.22D82\"," +
+            "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
+            (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
     private fun testsuiteClient(visitor: String?): String =
         "{\"clientName\":\"ANDROID_TESTSUITE\",\"clientVersion\":\"1.9\"," +
             "\"androidSdkVersion\":30,\"osName\":\"Android\",\"osVersion\":\"11\"," +
-            "\"hl\":\"en\",\"gl\":\"US\"" +
+            "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\"" +
             (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
     private fun innertube(id: String, out: MutableList<StreamOption>): Boolean {
         val vd = visitorData()
         val clients = arrayOf(
-            arrayOf(vrClient(), "28", "1.60.19", VR_UA),
+            arrayOf(vrClient(vd), "28", "1.61.48", VR_UA),
+            arrayOf(iosClient(vd), "5", "20.10.4", IOS_UA),
             arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
             arrayOf(androidClient(vd), "3", "20.10.38", ANDROID_UA)
         )
@@ -248,10 +261,10 @@ object TubeResolver {
         visitorCache = ""
         val resp = post(
             "https://www.youtube.com/youtubei/v1/visitor_id?key=$CLIENT_KEY",
-            "{\"context\":{\"client\":${androidClient(null)}}}",
-            ANDROID_UA,
-            "3",
-            "20.10.38"
+            "{\"context\":{\"client\":${vrClient(null)}}}",
+            VR_UA,
+            "28",
+            "1.61.48"
         ) ?: return null
         try {
             val o = JSONObject(resp)
@@ -357,7 +370,7 @@ object TubeResolver {
                     val h = f.optInt("height", 0)
                     val label = f.optString("qualityLabel", "")
                     val parsedHeight = if (h > 0) h else rank(label)
-                    if (parsedHeight < 480) continue
+                    if (parsedHeight < 360) continue
                     val u = f.optString("url", "")
                     if (u.isEmpty()) continue
                     val len = f.optLong("contentLength", 0L)
