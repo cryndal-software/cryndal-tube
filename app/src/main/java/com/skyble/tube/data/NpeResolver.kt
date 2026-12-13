@@ -108,6 +108,33 @@ object NpeResolver {
         }
     }
 
+    fun fetchRecommendedVideos(category: String = "Trending"): List<SearchVideoItem> {
+        if (!ensureReady()) return emptyList()
+        if (category == "Trending") {
+            try {
+                val kioskList = ServiceList.YouTube.kioskList
+                val extractor = kioskList.defaultKioskExtractor
+                extractor.fetchPage()
+                val items = extractor.initialPage?.items
+                if (!items.isNullOrEmpty()) {
+                    val mapped = mapStreamItems(items)
+                    if (mapped.isNotEmpty()) return mapped
+                }
+            } catch (t: Throwable) {
+                lastError = describe(t)
+            }
+        }
+        val query = when (category) {
+            "Music" -> "top trending music videos official"
+            "Gaming" -> "trending gaming videos"
+            "Tech" -> "latest tech gadgets review"
+            "Movies" -> "new official movie trailers"
+            "News" -> "world breaking news today"
+            else -> "popular trending videos"
+        }
+        return searchYouTube(query)
+    }
+
     fun searchYouTube(query: String): List<SearchVideoItem> {
         val trimmed = query.trim()
         if (trimmed.isEmpty() || !ensureReady()) return emptyList()
@@ -115,31 +142,37 @@ object NpeResolver {
             val extractor = ServiceList.YouTube.getSearchExtractor(trimmed)
             extractor.fetchPage()
             val items = extractor.initialPage?.items ?: return emptyList()
-            val results = ArrayList<SearchVideoItem>(20)
-            for (item in items) {
-                if (item is StreamInfoItem) {
-                    val url = item.url ?: continue
-                    val id = TubeResolver.videoId(url) ?: continue
-                    val thumb = item.thumbnails.maxByOrNull { it.width }?.url
-                        ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
-                    results.add(
-                        SearchVideoItem(
-                            videoId = id,
-                            url = url,
-                            title = item.name ?: "",
-                            channelName = item.uploaderName ?: "",
-                            thumbnailUrl = thumb,
-                            durationSeconds = item.duration.coerceAtLeast(0L),
-                            viewCount = item.viewCount.coerceAtLeast(0L)
-                        )
-                    )
-                }
-            }
-            results
+            mapStreamItems(items)
         } catch (t: Throwable) {
             lastError = describe(t)
             emptyList()
         }
+    }
+
+    private fun mapStreamItems(items: List<*>): List<SearchVideoItem> {
+        val results = ArrayList<SearchVideoItem>(24)
+        val seen = HashSet<String>()
+        for (item in items) {
+            if (item is StreamInfoItem) {
+                val url = item.url ?: continue
+                val id = TubeResolver.videoId(url) ?: continue
+                if (!seen.add(id)) continue
+                val thumb = item.thumbnails.maxByOrNull { it.width }?.url
+                    ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                results.add(
+                    SearchVideoItem(
+                        videoId = id,
+                        url = url,
+                        title = item.name ?: "",
+                        channelName = item.uploaderName ?: "",
+                        thumbnailUrl = thumb,
+                        durationSeconds = item.duration.coerceAtLeast(0L),
+                        viewCount = item.viewCount.coerceAtLeast(0L)
+                    )
+                )
+            }
+        }
+        return results
     }
 
     fun resolve(videoId: String?): ResolutionResult {

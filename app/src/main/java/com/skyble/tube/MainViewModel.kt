@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -23,10 +24,12 @@ import com.skyble.tube.data.TubeResolver
 import com.skyble.tube.model.DownloadJob
 import com.skyble.tube.model.MediaSource
 import com.skyble.tube.model.PlayerMediaItem
+import com.skyble.tube.model.PlayerQualityOption
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.SearchVideoItem
 import com.skyble.tube.model.StreamOption
 import com.skyble.tube.service.DownloadService
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,6 +73,9 @@ data class MainUiState(
     val isBusy: Boolean = false,
     val busyMessage: String = "",
     val searchResults: List<SearchVideoItem> = emptyList(),
+    val recommendedFeed: List<SearchVideoItem> = emptyList(),
+    val isLoadingFeed: Boolean = false,
+    val selectedFeedCategory: String = "Trending",
     val resolvedMedia: ResolutionResult? = null,
     val showQualitySheet: Boolean = false,
     val qualitySheetFilterAudio: Boolean = false,
@@ -80,7 +86,8 @@ data class MainUiState(
     val showSettings: Boolean = false,
     val settings: AppSettings = AppSettings(),
     val appVersion: String = "2.1",
-    val updateState: UpdateCheckUiState = UpdateCheckUiState.Idle
+    val updateState: UpdateCheckUiState = UpdateCheckUiState.Idle,
+    val startupUpdateOffer: UpdateCheckUiState.Available? = null
 ) {
     companion object {
         const val TAB_SEARCH = 0
@@ -134,6 +141,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _events.tryEmit(UiEvent.ShowToast(msg))
             }
         }
+        loadRecommendedFeed("Trending")
+        checkStartupUpdates()
+    }
+
+    private fun checkStartupUpdates() {
+        val current = _uiState.value.appVersion
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    AppUpdater.checkBlocking(current)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (result != null && !result.failed && result.latestVersion != null) {
+                _uiState.update {
+                    it.copy(
+                        startupUpdateOffer = UpdateCheckUiState.Available(
+                            version = result.latestVersion,
+                            apkUrl = result.apkUrl
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissStartupUpdateOffer() {
+        _uiState.update { it.copy(startupUpdateOffer = null) }
+    }
+
+    fun selectFeedCategory(category: String) {
+        loadRecommendedFeed(category)
+    }
+
+    fun refreshRecommendedFeed() {
+        loadRecommendedFeed(_uiState.value.selectedFeedCategory)
+    }
+
+    private fun loadRecommendedFeed(category: String) {
+        _uiState.update {
+            it.copy(selectedFeedCategory = category, isLoadingFeed = true)
+        }
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                try {
+                    NpeResolver.fetchRecommendedVideos(category)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            _uiState.update {
+                if (it.selectedFeedCategory == category) {
+                    it.copy(recommendedFeed = items, isLoadingFeed = false)
+                } else {
+                    it
+                }
+            }
+        }
     }
 
     fun selectTab(tab: Int) {
@@ -158,7 +224,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 queryInput = "",
                 statusText = "",
                 statusBad = false,
-                resolvedMedia = null
+                resolvedMedia = null,
+                searchResults = emptyList()
             )
         }
     }
@@ -199,12 +266,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val action = intent.action
+        val dataUri = intent.data
+        if (Intent.ACTION_VIEW == action && dataUri != null) {
+            val scheme = dataUri.scheme?.lowercase(Locale.US) ?: ""
+            val rawMime = intent.type ?: try {
+                appContext.contentResolver.getType(dataUri)
+            } catch (_: Exception) {
+                null
+            } ?: ""
+            val uriLower = dataUri.toString().lowercase(Locale.US)
+            val isLocalScheme = scheme == "content" || scheme == "file"
+            val looksMedia = rawMime.startsWith("video/") ||
+                rawMime.startsWith("audio/") ||
+                uriLower.endsWith(".mp4") || uriLower.endsWith(".mkv") ||
+                uriLower.endsWith(".webm") || uriLower.endsWith(".mov") ||
+                uriLower.endsWith(".avi") || uriLower.endsWith(".3gp") ||
+                uriLower.endsWith(".m4a") || uriLower.endsWith(".mp3") ||
+                uriLower.endsWith(".aac") || uriLower.endsWith(".flac") ||
+                uriLower.endsWith(".ogg") || uriLower.endsWith(".wav")
+            if (isLocalScheme || (looksMedia && scheme != "http" && scheme != "https")) {
+                var displayName = dataUri.lastPathSegment ?: "Local Media"
+                try {
+                    appContext.contentResolver.query(
+                        dataUri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        if (c.moveToFirst()) {
+                            c.getString(0)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                val isAudio = rawMime.startsWith("audio/") ||
+                    displayName.lowercase(Locale.US).let {
+                        it.endsWith(".mp3") || it.endsWith(".m4a") || it.endsWith(".aac") ||
+                            it.endsWith(".flac") || it.endsWith(".ogg") || it.endsWith(".wav")
+                    }
+                playLocalUri(dataUri, displayName, isAudio)
+                return
+            }
+        }
+
         val raw: String? = when {
             Intent.ACTION_SEND == action -> {
                 intent.getStringExtra(Intent.EXTRA_TEXT)
                     ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
             }
-            Intent.ACTION_VIEW == action -> intent.data?.toString()
+            Intent.ACTION_VIEW == action -> dataUri?.toString()
             intent.hasExtra("url") || intent.hasExtra("link") -> {
                 intent.getStringExtra("url") ?: intent.getStringExtra("link")
             }
@@ -367,25 +478,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 try { SocialExtractor.resolve(item.url) } catch (_: Throwable) { null }
             }
             if (token != requestToken) return@launch
-            val streamOpt = result?.options?.firstOrNull { !it.isAudioOnly && it.audioUrl.isEmpty() }
-                ?: result?.options?.firstOrNull { !it.isAudioOnly }
-            if (streamOpt == null) {
+            val videoOpts = result?.options?.filter { !it.isAudioOnly }.orEmpty()
+            if (videoOpts.isEmpty()) {
                 _uiState.update {
                     it.copy(isBusy = false, statusText = "Could not load video stream", statusBad = true)
                 }
                 return@launch
             }
+            // Prefer progressive 720p/360p or highest <= 1080p adaptive for fast, smooth streaming
+            val primaryOpt = videoOpts.firstOrNull {
+                it.audioUrl.isEmpty() && !it.quality.contains("144")
+            } ?: videoOpts.firstOrNull {
+                !it.quality.contains("2160") && !it.quality.contains("1440")
+            } ?: videoOpts.first()
+
+            val qualityOptions = videoOpts.map { opt ->
+                PlayerQualityOption(
+                    label = opt.quality,
+                    videoUrl = opt.url,
+                    audioUrl = opt.audioUrl
+                )
+            }
+
             _uiState.update {
                 it.copy(
                     isBusy = false,
                     activePlayer = ActivePlayerState(
                         playlist = listOf(
                             PlayerMediaItem(
-                                uri = streamOpt.url,
+                                uri = primaryOpt.url,
+                                audioUri = primaryOpt.audioUrl,
                                 title = item.title,
-                                subtitle = "${item.channelName} · ${streamOpt.quality}",
+                                subtitle = "${item.channelName} · ${primaryOpt.quality}",
                                 thumbnailUrl = item.thumbnailUrl,
-                                isAudio = false
+                                isAudio = false,
+                                qualityOptions = qualityOptions,
+                                currentQualityLabel = primaryOpt.quality
                             )
                         ),
                         initialIndex = 0

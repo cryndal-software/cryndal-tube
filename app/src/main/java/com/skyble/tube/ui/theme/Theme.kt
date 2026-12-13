@@ -201,7 +201,7 @@ private val SkybleTypography = Typography(
 
 @Composable
 fun SkybleTubeTheme(
-    themeMode: AppThemeMode = AppThemeMode.DARK,
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
     val useDark = when (themeMode) {

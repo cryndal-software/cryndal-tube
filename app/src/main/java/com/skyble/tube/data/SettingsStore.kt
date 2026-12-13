@@ -17,11 +17,11 @@ enum class AppThemeMode(val label: String) {
 }
 
 data class AppSettings(
-    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val multiThreadEnabled: Boolean = true,
     val threadCount: Int = 4,
     val downloadFolderUri: String = "",
-    val downloadFolderLabel: String = "Downloads (Default)",
+    val downloadFolderLabel: String = "Downloads/Cryndal Tube",
     val showNotifications: Boolean = true,
     val preferredAudioKbps: Int = 320
 ) {
@@ -56,19 +56,19 @@ object SettingsStore {
     fun init(context: Context): AppSettings {
         if (initialized) return _settings.value
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val themeStr = prefs.getString(KEY_THEME, AppThemeMode.DARK.name) ?: AppThemeMode.DARK.name
+        val themeStr = prefs.getString(KEY_THEME, AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name
         val theme = try {
             AppThemeMode.valueOf(themeStr)
         } catch (_: Exception) {
-            AppThemeMode.DARK
+            AppThemeMode.SYSTEM
         }
         val loaded = AppSettings(
             themeMode = theme,
             multiThreadEnabled = prefs.getBoolean(KEY_MULTI_THREAD, true),
             threadCount = prefs.getInt(KEY_THREAD_COUNT, 4).coerceIn(1, 8),
             downloadFolderUri = prefs.getString(KEY_FOLDER_URI, "") ?: "",
-            downloadFolderLabel = prefs.getString(KEY_FOLDER_LABEL, "Downloads (Default)")
-                ?: "Downloads (Default)",
+            downloadFolderLabel = prefs.getString(KEY_FOLDER_LABEL, "Downloads/Cryndal Tube")
+                ?: "Downloads/Cryndal Tube",
             showNotifications = prefs.getBoolean(KEY_NOTIFICATIONS, true),
             preferredAudioKbps = prefs.getInt(KEY_AUDIO_KBPS, 320)
         )
@@ -141,7 +141,7 @@ object SettingsStore {
         save(context) {
             it.copy(
                 downloadFolderUri = "",
-                downloadFolderLabel = "Downloads (Default)"
+                downloadFolderLabel = "Downloads/Cryndal Tube"
             )
         }
     }

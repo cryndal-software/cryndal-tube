@@ -44,13 +44,22 @@ data class SearchVideoItem(
     val viewCount: Long
 )
 
+data class PlayerQualityOption(
+    val label: String,
+    val videoUrl: String,
+    val audioUrl: String = ""
+)
+
 data class PlayerMediaItem(
     val uri: String,
+    val audioUri: String = "",
     val title: String,
     val subtitle: String = "",
     val thumbnailUrl: String = "",
     val isAudio: Boolean = false,
-    val bitrateLabel: String = ""
+    val bitrateLabel: String = "",
+    val qualityOptions: List<PlayerQualityOption> = emptyList(),
+    val currentQualityLabel: String = ""
 )
 
 data class DownloadJob(

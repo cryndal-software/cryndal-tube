@@ -8,18 +8,23 @@ import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -27,7 +32,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,17 +42,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -69,6 +78,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -86,18 +96,28 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.skyble.tube.R
 import com.skyble.tube.model.PlayerMediaItem
+import com.skyble.tube.player.CryndalHttpDataSource
 import com.skyble.tube.ui.theme.SkybleColors
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.abs
 
 private enum class PlayerRotationMode {
     AUTO,
@@ -116,6 +136,7 @@ fun MediaPlayerOverlay(
     val activity = context as? Activity
     val configuration = LocalConfiguration.current
     val isCurrentlyLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isInPipMode = Build.VERSION.SDK_INT >= 26 && activity?.isInPictureInPictureMode == true
     val audioManager = remember {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -134,26 +155,101 @@ fun MediaPlayerOverlay(
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var shuffleEnabled by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
+    var showRemainingTime by remember { mutableStateOf(false) }
+
+    // Quality switching & auto-fallback state
+    var selectedQualityIndex by remember(currentItem.uri) {
+        val idx = currentItem.qualityOptions.indexOfFirst { it.label == currentItem.currentQualityLabel }
+        mutableIntStateOf(idx.coerceAtLeast(0))
+    }
+    var pendingResumePosition by remember { mutableLongStateOf(0L) }
+    var autoFallbackCount by remember(currentItem.uri) { mutableIntStateOf(0) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+
+    // Sleep timer state
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
     var sleepRemainingSec by remember { mutableLongStateOf(0L) }
 
+    // A-B Repeat Loop state
+    var loopPointA by remember(currentItem.uri) { mutableLongStateOf(-1L) }
+    var loopPointB by remember(currentItem.uri) { mutableLongStateOf(-1L) }
+
+    // Track & External Audio / Subtitle state
+    var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
+    var externalAudioUri by remember(currentItem.uri) { mutableStateOf<Uri?>(null) }
+    var externalAudioName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+    var externalSubtitleUri by remember(currentItem.uri) { mutableStateOf<Uri?>(null) }
+    var externalSubtitleName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+
+    // Playback telemetry state
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
+    var playbackEnded by remember { mutableStateOf(false) }
+    var playerErrorMsg by remember(currentItem.uri) { mutableStateOf<String?>(null) }
     var currentPosition by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var userSeeking by remember { mutableStateOf(false) }
     var seekSliderPos by remember { mutableFloatStateOf(0f) }
 
+    // HUD & Gesture state
     var hudMessage by remember { mutableStateOf<String?>(null) }
-    var showSpeedMenu by remember { mutableStateOf(false) }
-    var showSleepMenu by remember { mutableStateOf(false) }
+    var hudLevel by remember { mutableFloatStateOf(-1f) }
     var lastSeekDir by remember { mutableIntStateOf(0) }
     var cumulativeSeekSec by remember { mutableIntStateOf(0) }
     var lastSeekTimestampMs by remember { mutableLongStateOf(0L) }
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
+    // Menus & Sheets
+    var showSpeedMenu by remember { mutableStateOf(false) }
+    var showSleepMenu by remember { mutableStateOf(false) }
+    var showAudioTrackSheet by remember { mutableStateOf(false) }
+    var showSubtitleSheet by remember { mutableStateOf(false) }
+    var showQualitySheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+
+    val mediaDataSourceFactory = remember(context) {
+        DefaultDataSource.Factory(context, CryndalHttpDataSource.Factory())
+    }
+    val mediaSourceFactory = remember(mediaDataSourceFactory) {
+        DefaultMediaSourceFactory(mediaDataSourceFactory)
+    }
+
+    val exoPlayer = remember(mediaSourceFactory) {
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build().apply {
+                playWhenReady = true
+            }
+    }
+
+    val activeQualityOpt = currentItem.qualityOptions.getOrNull(selectedQualityIndex)
+    val effectiveVideoUri = activeQualityOpt?.videoUrl ?: currentItem.uri
+    val effectiveAudioUri = activeQualityOpt?.audioUrl ?: currentItem.audioUri
+    val activeQualityLabel = activeQualityOpt?.label ?: currentItem.currentQualityLabel
+
+    // External Audio File Picker
+    val pickExternalAudioLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+            externalAudioUri = uri
+            externalAudioName = queryDisplayName(context, uri, "External Audio")
+            hudMessage = "Loaded External Audio"
+            hudLevel = -1f
+        }
+    }
+
+    // External Subtitle File Picker
+    val pickExternalSubtitleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+            externalSubtitleUri = uri
+            externalSubtitleName = queryDisplayName(context, uri, "Subtitle")
+            hudMessage = "Loaded Subtitle File"
+            hudLevel = -1f
         }
     }
 
@@ -174,6 +270,7 @@ fun MediaPlayerOverlay(
         currentPosition = clamped
         seekSliderPos = if (dur > 0L) (clamped.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
         hudMessage = if (cumulativeSeekSec > 0) "+${cumulativeSeekSec}s" else "${cumulativeSeekSec}s"
+        hudLevel = -1f
     }
 
     DisposableEffect(Unit) {
@@ -191,9 +288,59 @@ fun MediaPlayerOverlay(
         }
     }
 
-    LaunchedEffect(currentItem.uri) {
+    // Build and prepare MediaSource (supports adaptive YouTube MergingMediaSource + external audio + external subtitles)
+    LaunchedEffect(
+        effectiveVideoUri,
+        effectiveAudioUri,
+        externalAudioUri,
+        externalSubtitleUri,
+        reloadNonce
+    ) {
         isBuffering = true
-        exoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(currentItem.uri)))
+        playbackEnded = false
+        playerErrorMsg = null
+
+        val subConfigs = externalSubtitleUri?.let { subUri ->
+            val name = externalSubtitleName ?: ""
+            val mime = if (name.endsWith(".vtt", ignoreCase = true)) {
+                MimeTypes.TEXT_VTT
+            } else {
+                MimeTypes.APPLICATION_SUBRIP
+            }
+            listOf(
+                MediaItem.SubtitleConfiguration.Builder(subUri)
+                    .setMimeType(mime)
+                    .setLanguage("en")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+            )
+        } ?: emptyList()
+
+        val baseMediaItem = MediaItem.Builder()
+            .setUri(Uri.parse(effectiveVideoUri))
+            .setSubtitleConfigurations(subConfigs)
+            .build()
+
+        val videoMediaSource = mediaSourceFactory.createMediaSource(baseMediaItem)
+        val finalSource = when {
+            externalAudioUri != null -> {
+                val extAudioItem = MediaItem.fromUri(externalAudioUri!!)
+                val extAudioSource = mediaSourceFactory.createMediaSource(extAudioItem)
+                MergingMediaSource(true, true, videoMediaSource, extAudioSource)
+            }
+            effectiveAudioUri.isNotEmpty() -> {
+                val audioItem = MediaItem.fromUri(Uri.parse(effectiveAudioUri))
+                val audioSource = mediaSourceFactory.createMediaSource(audioItem)
+                MergingMediaSource(true, true, videoMediaSource, audioSource)
+            }
+            else -> videoMediaSource
+        }
+
+        exoPlayer.setMediaSource(finalSource)
+        if (pendingResumePosition > 0L) {
+            exoPlayer.seekTo(pendingResumePosition)
+            pendingResumePosition = 0L
+        }
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
@@ -206,14 +353,39 @@ fun MediaPlayerOverlay(
         exoPlayer.repeatMode = repeatMode
     }
 
-    DisposableEffect(exoPlayer) {
+    LaunchedEffect(isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    DisposableEffect(exoPlayer, currentItem.uri, currentItem.qualityOptions) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracks = tracks
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                if (currentItem.qualityOptions.size > 1 && autoFallbackCount < currentItem.qualityOptions.lastIndex) {
+                    autoFallbackCount++
+                    val nextIdx = (selectedQualityIndex + 1) % currentItem.qualityOptions.size
+                    selectedQualityIndex = nextIdx
+                    hudMessage = "Switching to ${currentItem.qualityOptions[nextIdx].label}…"
+                    hudLevel = -1f
+                } else {
+                    playerErrorMsg = error.localizedMessage ?: "Unable to play this media stream"
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                playbackEnded = playbackState == Player.STATE_ENDED
+                if (playbackState == Player.STATE_READY) {
+                    playerErrorMsg = null
+                }
                 if (playbackState == Player.STATE_ENDED && repeatMode == Player.REPEAT_MODE_OFF) {
                     if (currentIndex < playlist.lastIndex) {
                         currentIndex++
@@ -227,31 +399,50 @@ fun MediaPlayerOverlay(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    // Position ticker
-    LaunchedEffect(exoPlayer) {
+    // Position ticker + A-B loop enforcement
+    LaunchedEffect(exoPlayer, loopPointA, loopPointB) {
         while (true) {
             if (!userSeeking) {
-                currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
-                duration = exoPlayer.duration.coerceAtLeast(0L)
-                seekSliderPos = if (duration > 0L) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                currentPosition = pos
+                duration = dur
+                seekSliderPos = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+                if (loopPointA >= 0L && loopPointB > loopPointA + 500L && pos >= loopPointB) {
+                    exoPlayer.seekTo(loopPointA)
+                }
             }
-            delay(350L)
+            delay(300L)
         }
     }
 
     // Auto-hide controls in video mode
-    LaunchedEffect(controlsVisible, isPlaying, audioStudioMode) {
-        if (controlsVisible && isPlaying && !audioStudioMode && !showSpeedMenu) {
-            delay(3500L)
+    LaunchedEffect(
+        controlsVisible,
+        isPlaying,
+        audioStudioMode,
+        showSpeedMenu,
+        showSleepMenu,
+        showAudioTrackSheet,
+        showSubtitleSheet,
+        showQualitySheet,
+        showQueueSheet
+    ) {
+        if (controlsVisible && isPlaying && !audioStudioMode &&
+            !showSpeedMenu && !showSleepMenu && !showAudioTrackSheet &&
+            !showSubtitleSheet && !showQualitySheet && !showQueueSheet
+        ) {
+            delay(3800L)
             controlsVisible = false
         }
     }
 
-    // Auto-clear HUD message
+    // Auto-clear HUD pill
     LaunchedEffect(hudMessage) {
         if (hudMessage != null) {
             delay(1100L)
             hudMessage = null
+            hudLevel = -1f
         }
     }
 
@@ -269,6 +460,7 @@ fun MediaPlayerOverlay(
         exoPlayer.pause()
         sleepTimerMinutes = 0
         hudMessage = "Sleep Timer: Paused"
+        hudLevel = -1f
     }
 
     // Keep screen on only during active video playback, and clear brightness override in Audio mode
@@ -312,15 +504,25 @@ fun MediaPlayerOverlay(
     }
 
     BackHandler {
-        if (isFullscreen) {
-            isFullscreen = false
-            if (rotationMode == PlayerRotationMode.LANDSCAPE) {
-                rotationMode = PlayerRotationMode.AUTO
+        when {
+            showAudioTrackSheet -> showAudioTrackSheet = false
+            showSubtitleSheet -> showSubtitleSheet = false
+            showQualitySheet -> showQualitySheet = false
+            showQueueSheet -> showQueueSheet = false
+            isFullscreen -> {
+                isFullscreen = false
+                if (rotationMode == PlayerRotationMode.LANDSCAPE) {
+                    rotationMode = PlayerRotationMode.AUTO
+                }
             }
-        } else {
-            onClose()
+            else -> onClose()
         }
     }
+
+    val audioTracks = remember(currentTracks) { extractTrackChoices(currentTracks, C.TRACK_TYPE_AUDIO) }
+    val subtitleTracks = remember(currentTracks) { extractTrackChoices(currentTracks, C.TRACK_TYPE_TEXT) }
+    val isAudioDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
+    val isSubtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
 
     Box(
         modifier = Modifier
@@ -372,9 +574,7 @@ fun MediaPlayerOverlay(
                         else -> Player.REPEAT_MODE_OFF
                     }
                 },
-                onCycleSpeed = {
-                    playbackSpeed = nextSpeed(playbackSpeed)
-                },
+                onCycleSpeed = { playbackSpeed = nextSpeed(playbackSpeed) },
                 showSleepMenu = showSleepMenu,
                 onToggleSleepMenu = { showSleepMenu = !showSleepMenu },
                 onSelectSleep = { mins ->
@@ -383,7 +583,7 @@ fun MediaPlayerOverlay(
                 }
             )
         } else {
-            // Full-featured Video Player
+            // Cinema Video Player
             var brightnessFrac by remember {
                 mutableFloatStateOf(
                     activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f }
@@ -439,15 +639,59 @@ fun MediaPlayerOverlay(
                                         w.attributes = lp
                                     }
                                     hudMessage = "Brightness ${(brightnessFrac * 100).toInt()}%"
+                                    hudLevel = brightnessFrac
                                 } else {
                                     volumeFrac = (volumeFrac + delta).coerceIn(0f, 1.0f)
+                                    isMuted = volumeFrac <= 0.01f
                                     audioManager?.setStreamVolume(
                                         AudioManager.STREAM_MUSIC,
                                         (volumeFrac * maxVol).toInt().coerceIn(0, maxVol),
                                         0
                                     )
                                     hudMessage = "Volume ${(volumeFrac * 100).toInt()}%"
+                                    hudLevel = volumeFrac
                                 }
+                            }
+                        )
+                    }
+                    .pointerInput(isLocked) {
+                        var dragStartPos = 0L
+                        var accumulatedPx = 0f
+                        var activeDrag = false
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                if (isLocked) return@detectHorizontalDragGestures
+                                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                                if (dur > 0L) {
+                                    activeDrag = true
+                                    userSeeking = true
+                                    dragStartPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                    accumulatedPx = 0f
+                                }
+                            },
+                            onHorizontalDrag = { _, dragAmount ->
+                                if (!activeDrag || isLocked) return@detectHorizontalDragGestures
+                                accumulatedPx += dragAmount
+                                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                                val deltaMs = ((accumulatedPx / size.width.coerceAtLeast(300)) * 90_000f).toLong()
+                                val target = (dragStartPos + deltaMs).coerceIn(0L, dur)
+                                currentPosition = target
+                                seekSliderPos = (target.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                                val deltaSec = ((target - dragStartPos) / 1000L).toInt()
+                                val sign = if (deltaSec >= 0) "+" else ""
+                                hudMessage = "Seek ${formatTime(target)} ($sign${deltaSec}s)"
+                                hudLevel = -1f
+                            },
+                            onDragEnd = {
+                                if (activeDrag) {
+                                    exoPlayer.seekTo(currentPosition)
+                                    userSeeking = false
+                                    activeDrag = false
+                                }
+                            },
+                            onDragCancel = {
+                                userSeeking = false
+                                activeDrag = false
                             }
                         )
                     }
@@ -467,54 +711,140 @@ fun MediaPlayerOverlay(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                if (isBuffering) {
+                if (isBuffering && playerErrorMsg == null) {
                     CircularProgressIndicator(
                         color = SkybleColors.Brand,
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
 
-                // Gesture / Action HUD pill
+                // Error recovery card
+                if (playerErrorMsg != null) {
+                    Surface(
+                        color = Color(0xEE121722),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, SkybleColors.Bad.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Playback Interrupted",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = playerErrorMsg ?: "",
+                                color = SkybleColors.Muted,
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        playerErrorMsg = null
+                                        reloadNonce++
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = SkybleColors.Brand)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Retry", color = Color.White)
+                                }
+                                if (currentItem.qualityOptions.size > 1) {
+                                    PillActionChip(
+                                        text = "Switch Quality",
+                                        backgroundColor = SkybleColors.SurfaceMuted,
+                                        textColor = Color.White,
+                                        onClick = { showQualitySheet = true }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Gesture / Action HUD pill (with live meter bar for Brightness & Volume)
                 AnimatedVisibility(
-                    visible = hudMessage != null,
+                    visible = hudMessage != null && !isInPipMode,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.Center)
                 ) {
                     Surface(
-                        color = Color(0xCC0A0D14),
-                        shape = RoundedCornerShape(16.dp)
+                        color = Color(0xD90A0D14),
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, Color(0x33FFFFFF))
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            val msg = hudMessage ?: ""
-                            if (msg.startsWith("Brightness")) {
-                                Icon(ImageVector.vectorResource(R.drawable.ic_brightness), contentDescription = null, tint = SkybleColors.Amber)
-                            } else if (msg.startsWith("Volume")) {
-                                Icon(ImageVector.vectorResource(R.drawable.ic_volume_up), contentDescription = null, tint = SkybleColors.Sky)
-                            } else if (msg.startsWith("-")) {
-                                Icon(ImageVector.vectorResource(R.drawable.ic_fast_rewind), contentDescription = null, tint = SkybleColors.BrandGlow)
-                            } else if (msg.startsWith("+")) {
-                                Icon(ImageVector.vectorResource(R.drawable.ic_fast_forward), contentDescription = null, tint = SkybleColors.BrandGlow)
-                            } else if (msg.startsWith("Rotat")) {
-                                Icon(ImageVector.vectorResource(R.drawable.ic_screen_rotation), contentDescription = null, tint = SkybleColors.Sky)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val msg = hudMessage ?: ""
+                                when {
+                                    msg.startsWith("Brightness") -> Icon(
+                                        ImageVector.vectorResource(R.drawable.ic_brightness),
+                                        contentDescription = null,
+                                        tint = SkybleColors.Amber
+                                    )
+                                    msg.startsWith("Volume") -> Icon(
+                                        ImageVector.vectorResource(if (hudLevel <= 0.01f) R.drawable.ic_volume_off else R.drawable.ic_volume_up),
+                                        contentDescription = null,
+                                        tint = SkybleColors.Sky
+                                    )
+                                    msg.startsWith("-") -> Icon(
+                                        ImageVector.vectorResource(R.drawable.ic_fast_rewind),
+                                        contentDescription = null,
+                                        tint = SkybleColors.BrandGlow
+                                    )
+                                    msg.startsWith("+") -> Icon(
+                                        ImageVector.vectorResource(R.drawable.ic_fast_forward),
+                                        contentDescription = null,
+                                        tint = SkybleColors.BrandGlow
+                                    )
+                                    msg.startsWith("Rotat") -> Icon(
+                                        ImageVector.vectorResource(R.drawable.ic_screen_rotation),
+                                        contentDescription = null,
+                                        tint = SkybleColors.Sky
+                                    )
+                                }
+                                Text(
+                                    text = msg,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
                             }
-                            Text(
-                                text = msg,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
+                            if (hudLevel >= 0f) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { hudLevel.coerceIn(0f, 1f) },
+                                    color = if (hudMessage?.startsWith("Brightness") == true) SkybleColors.Amber else SkybleColors.Sky,
+                                    trackColor = Color(0x33FFFFFF),
+                                    strokeCap = StrokeCap.Round,
+                                    modifier = Modifier
+                                        .width(120.dp)
+                                        .height(5.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Controls overlay
+                // Controls overlay (hidden automatically in PiP mode)
                 AnimatedVisibility(
-                    visible = controlsVisible,
+                    visible = controlsVisible && !isInPipMode,
                     enter = fadeIn(),
                     exit = fadeOut()
                 ) {
@@ -526,8 +856,9 @@ fun MediaPlayerOverlay(
                                 .padding(20.dp)
                         ) {
                             Surface(
-                                color = Color(0xAA0A0D14),
+                                color = Color(0xBB0A0D14),
                                 shape = RoundedCornerShape(24.dp),
+                                border = BorderStroke(1.dp, Color(0x33FFFFFF)),
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
                                     .clickable { isLocked = false }
@@ -549,25 +880,32 @@ fun MediaPlayerOverlay(
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
-                                            Color(0xBB000000),
+                                            Color(0xC8000000),
                                             Color.Transparent,
-                                            Color(0xCC000000)
+                                            Color(0xDA000000)
                                         )
                                     )
                                 )
-                                .then(if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+                                .then(if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                         ) {
-                            // Top bar
+                            // Top Cinema Bar
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .align(Alignment.TopCenter)
-                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 IconButton(
                                     onClick = {
-                                        if (isFullscreen) isFullscreen = false else onClose()
+                                        if (isFullscreen) {
+                                            isFullscreen = false
+                                            if (rotationMode == PlayerRotationMode.LANDSCAPE) {
+                                                rotationMode = PlayerRotationMode.AUTO
+                                            }
+                                        } else {
+                                            onClose()
+                                        }
                                     },
                                     modifier = Modifier.testTag("player_back_button")
                                 ) {
@@ -586,14 +924,48 @@ fun MediaPlayerOverlay(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (currentItem.subtitle.isNotEmpty()) {
+                                    val subMeta = buildString {
+                                        if (currentItem.subtitle.isNotEmpty()) append(currentItem.subtitle)
+                                        if (playlist.size > 1) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("${currentIndex + 1}/${playlist.size}")
+                                        }
+                                        if (sleepRemainingSec > 0L) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("Sleep ${sleepRemainingSec / 60 + 1}m")
+                                        }
+                                    }
+                                    if (subMeta.isNotEmpty()) {
                                         Text(
-                                            text = currentItem.subtitle,
+                                            text = subMeta,
                                             color = SkybleColors.Muted,
                                             fontSize = 11.sp,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
+
+                                // Top Action Cluster
+                                IconButton(
+                                    onClick = { showAudioTrackSheet = true },
+                                    modifier = Modifier.testTag("player_audio_tracks_button")
+                                ) {
+                                    Icon(
+                                        imageVector = ImageVector.vectorResource(R.drawable.ic_audiotrack),
+                                        contentDescription = "Audio Track Selection",
+                                        tint = if (externalAudioUri != null || isAudioDisabled) SkybleColors.BrandGlow else Color.White
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { showSubtitleSheet = true },
+                                    modifier = Modifier.testTag("player_subtitles_button")
+                                ) {
+                                    Icon(
+                                        imageVector = ImageVector.vectorResource(R.drawable.ic_subtitles),
+                                        contentDescription = "Subtitles",
+                                        tint = if (subtitleTracks.any { it.isSelected } && !isSubtitlesDisabled) SkybleColors.BrandGlow else Color.White
+                                    )
                                 }
                                 IconButton(
                                     onClick = {
@@ -611,6 +983,7 @@ fun MediaPlayerOverlay(
                                         } else {
                                             "Rotation: Portrait"
                                         }
+                                        hudLevel = -1f
                                     },
                                     modifier = Modifier.testTag("player_rotate_button")
                                 ) {
@@ -655,84 +1028,94 @@ fun MediaPlayerOverlay(
                                 }
                             }
 
-                            // Center transport buttons
-                            Row(
-                                modifier = Modifier.align(Alignment.Center),
-                                horizontalArrangement = Arrangement.spacedBy(24.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (playlist.size > 1) {
-                                    IconButton(
-                                        onClick = { if (currentIndex > 0) currentIndex-- },
-                                        enabled = currentIndex > 0
-                                    ) {
+                            // Center Cinema Transport Deck
+                            if (playerErrorMsg == null) {
+                                Row(
+                                    modifier = Modifier.align(Alignment.Center),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (playlist.size > 1) {
+                                        IconButton(
+                                            onClick = { if (currentIndex > 0) currentIndex-- },
+                                            enabled = currentIndex > 0
+                                        ) {
+                                            Icon(
+                                                imageVector = ImageVector.vectorResource(R.drawable.ic_skip_previous),
+                                                contentDescription = "Previous",
+                                                tint = if (currentIndex > 0) Color.White else Color.Gray,
+                                                modifier = Modifier.size(32.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { seekRelative(-10) }) {
                                         Icon(
-                                            imageVector = ImageVector.vectorResource(R.drawable.ic_skip_previous),
-                                            contentDescription = "Previous",
-                                            tint = if (currentIndex > 0) Color.White else Color.Gray,
+                                            imageVector = ImageVector.vectorResource(R.drawable.ic_fast_rewind),
+                                            contentDescription = "Rewind 10s",
+                                            tint = Color.White,
                                             modifier = Modifier.size(34.dp)
                                         )
                                     }
-                                }
-                                IconButton(
-                                    onClick = { seekRelative(-10) }
-                                ) {
-                                    Icon(
-                                        imageVector = ImageVector.vectorResource(R.drawable.ic_fast_rewind),
-                                        contentDescription = "Rewind 10s",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(SkybleColors.Brand)
-                                        .clickable {
-                                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                                        }
-                                        .testTag("player_play_pause"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) ImageVector.vectorResource(R.drawable.ic_pause) else Icons.Default.PlayArrow,
-                                        contentDescription = if (isPlaying) "Pause" else "Play",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { seekRelative(10) }
-                                ) {
-                                    Icon(
-                                        imageVector = ImageVector.vectorResource(R.drawable.ic_fast_forward),
-                                        contentDescription = "Forward 10s",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                                if (playlist.size > 1) {
-                                    IconButton(
-                                        onClick = { if (currentIndex < playlist.lastIndex) currentIndex++ },
-                                        enabled = currentIndex < playlist.lastIndex
+                                    Box(
+                                        modifier = Modifier
+                                            .size(66.dp)
+                                            .clip(CircleShape)
+                                            .background(SkybleColors.Brand)
+                                            .border(2.dp, Color(0x55FFFFFF), CircleShape)
+                                            .clickable {
+                                                if (playbackEnded) {
+                                                    exoPlayer.seekTo(0L)
+                                                    exoPlayer.play()
+                                                } else if (exoPlayer.isPlaying) {
+                                                    exoPlayer.pause()
+                                                } else {
+                                                    exoPlayer.play()
+                                                }
+                                            }
+                                            .testTag("player_play_pause"),
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = ImageVector.vectorResource(R.drawable.ic_skip_next),
-                                            contentDescription = "Next",
-                                            tint = if (currentIndex < playlist.lastIndex) Color.White else Color.Gray,
+                                            imageVector = when {
+                                                playbackEnded -> Icons.Default.Refresh
+                                                isPlaying -> ImageVector.vectorResource(R.drawable.ic_pause)
+                                                else -> Icons.Default.PlayArrow
+                                            },
+                                            contentDescription = if (isPlaying) "Pause" else "Play",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = { seekRelative(10) }) {
+                                        Icon(
+                                            imageVector = ImageVector.vectorResource(R.drawable.ic_fast_forward),
+                                            contentDescription = "Forward 10s",
+                                            tint = Color.White,
                                             modifier = Modifier.size(34.dp)
                                         )
+                                    }
+                                    if (playlist.size > 1) {
+                                        IconButton(
+                                            onClick = { if (currentIndex < playlist.lastIndex) currentIndex++ },
+                                            enabled = currentIndex < playlist.lastIndex
+                                        ) {
+                                            Icon(
+                                                imageVector = ImageVector.vectorResource(R.drawable.ic_skip_next),
+                                                contentDescription = "Next",
+                                                tint = if (currentIndex < playlist.lastIndex) Color.White else Color.Gray,
+                                                modifier = Modifier.size(32.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
 
-                            // Bottom seekbar & pro video controls
+                            // Bottom Pro Deck: Seekbar + Feature Pills
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .align(Alignment.BottomCenter)
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -765,10 +1148,15 @@ fun MediaPlayerOverlay(
                                             .padding(horizontal = 8.dp)
                                     )
                                     Text(
-                                        text = formatTime(duration),
+                                        text = if (showRemainingTime && duration > currentPosition) {
+                                            "-${formatTime(duration - currentPosition)}"
+                                        } else {
+                                            formatTime(duration)
+                                        },
                                         color = Color.White,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.clickable { showRemainingTime = !showRemainingTime }
                                     )
                                 }
 
@@ -783,17 +1171,19 @@ fun MediaPlayerOverlay(
                                             .horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
+                                        // Speed selector
                                         Box {
                                             PlayerPillChip(
                                                 icon = ImageVector.vectorResource(R.drawable.ic_speed),
                                                 label = "${playbackSpeed}x",
+                                                active = playbackSpeed != 1.0f,
                                                 onClick = { showSpeedMenu = true }
                                             )
                                             DropdownMenu(
                                                 expanded = showSpeedMenu,
                                                 onDismissRequest = { showSpeedMenu = false }
                                             ) {
-                                                listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                                                listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f).forEach { sp ->
                                                     DropdownMenuItem(
                                                         text = { Text("${sp}x") },
                                                         onClick = {
@@ -805,35 +1195,150 @@ fun MediaPlayerOverlay(
                                             }
                                         }
 
+                                        // Quality selector (when streaming YouTube/multi-quality)
+                                        if (currentItem.qualityOptions.size > 1) {
+                                            PlayerPillChip(
+                                                icon = ImageVector.vectorResource(R.drawable.ic_hd),
+                                                label = activeQualityLabel.ifEmpty { "Quality" },
+                                                active = true,
+                                                onClick = { showQualitySheet = true }
+                                            )
+                                        }
+
+                                        // Audio track pill
+                                        val selectedAudio = audioTracks.firstOrNull { it.isSelected }
+                                        val audioLabel = when {
+                                            isAudioDisabled -> "Audio Off"
+                                            externalAudioName != null -> "Ext Audio"
+                                            selectedAudio != null -> selectedAudio.title.take(14)
+                                            else -> "Audio"
+                                        }
+                                        PlayerPillChip(
+                                            icon = ImageVector.vectorResource(R.drawable.ic_audiotrack),
+                                            label = audioLabel,
+                                            active = externalAudioUri != null || audioTracks.size > 1,
+                                            onClick = { showAudioTrackSheet = true }
+                                        )
+
+                                        // Mute toggle
+                                        PlayerPillChip(
+                                            icon = ImageVector.vectorResource(if (isMuted) R.drawable.ic_volume_off else R.drawable.ic_volume_up),
+                                            label = if (isMuted) "Muted" else "Sound",
+                                            active = isMuted,
+                                            onClick = {
+                                                isMuted = !isMuted
+                                                hudMessage = if (isMuted) "Audio Muted" else "Audio On"
+                                                hudLevel = -1f
+                                            }
+                                        )
+
+                                        // Aspect Ratio
                                         PlayerPillChip(
                                             icon = ImageVector.vectorResource(R.drawable.ic_aspect_ratio),
                                             label = when (resizeMode) {
-                                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"
                                                 AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+                                                AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
+                                                AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> "Fit W"
+                                                AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT -> "Fit H"
                                                 else -> "Fit"
                                             },
                                             onClick = {
                                                 resizeMode = when (resizeMode) {
                                                     AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                                                     AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
                                                     else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                                                 }
+                                                hudMessage = when (resizeMode) {
+                                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom / Crop"
+                                                    AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch Fill"
+                                                    AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH -> "Fit Width"
+                                                    else -> "Original Fit"
+                                                }
+                                                hudLevel = -1f
                                             }
                                         )
 
+                                        // A-B Repeat Loop
+                                        val abLabel = when {
+                                            loopPointA < 0L -> "A-B Loop"
+                                            loopPointB < 0L -> "Set B (${formatTime(loopPointA)})"
+                                            else -> "A↔B On"
+                                        }
+                                        PlayerPillChip(
+                                            icon = ImageVector.vectorResource(R.drawable.ic_repeat_one),
+                                            label = abLabel,
+                                            active = loopPointA >= 0L,
+                                            onClick = {
+                                                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                                when {
+                                                    loopPointA < 0L -> {
+                                                        loopPointA = pos
+                                                        hudMessage = "A-B Loop: Start ${formatTime(pos)}"
+                                                    }
+                                                    loopPointB < 0L -> {
+                                                        if (pos > loopPointA + 500L) {
+                                                            loopPointB = pos
+                                                            exoPlayer.seekTo(loopPointA)
+                                                            hudMessage = "A-B Loop Active"
+                                                        } else {
+                                                            loopPointA = -1L
+                                                            hudMessage = "A-B Loop Cleared"
+                                                        }
+                                                    }
+                                                    else -> {
+                                                        loopPointA = -1L
+                                                        loopPointB = -1L
+                                                        hudMessage = "A-B Loop Off"
+                                                    }
+                                                }
+                                                hudLevel = -1f
+                                            }
+                                        )
+
+                                        // Loop 1 / All
                                         PlayerPillChip(
                                             icon = if (repeatMode == Player.REPEAT_MODE_ONE) ImageVector.vectorResource(R.drawable.ic_repeat_one) else ImageVector.vectorResource(R.drawable.ic_repeat),
-                                            label = if (repeatMode == Player.REPEAT_MODE_ONE) "Loop On" else "Loop",
-                                            active = repeatMode == Player.REPEAT_MODE_ONE,
+                                            label = when (repeatMode) {
+                                                Player.REPEAT_MODE_ONE -> "Loop 1"
+                                                Player.REPEAT_MODE_ALL -> "Loop All"
+                                                else -> "Loop"
+                                            },
+                                            active = repeatMode != Player.REPEAT_MODE_OFF,
                                             onClick = {
-                                                repeatMode = if (repeatMode == Player.REPEAT_MODE_ONE) {
-                                                    Player.REPEAT_MODE_OFF
-                                                } else {
-                                                    Player.REPEAT_MODE_ONE
+                                                repeatMode = when (repeatMode) {
+                                                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ONE
+                                                    Player.REPEAT_MODE_ONE -> Player.REPEAT_MODE_ALL
+                                                    else -> Player.REPEAT_MODE_OFF
                                                 }
                                             }
                                         )
 
+                                        // Sleep Timer
+                                        Box {
+                                            PlayerPillChip(
+                                                icon = ImageVector.vectorResource(R.drawable.ic_bedtime),
+                                                label = if (sleepRemainingSec > 0) "${sleepRemainingSec / 60 + 1}m" else "Sleep",
+                                                active = sleepRemainingSec > 0,
+                                                onClick = { showSleepMenu = true }
+                                            )
+                                            DropdownMenu(
+                                                expanded = showSleepMenu,
+                                                onDismissRequest = { showSleepMenu = false }
+                                            ) {
+                                                listOf(0 to "Off", 10 to "10 min", 15 to "15 min", 30 to "30 min", 45 to "45 min", 60 to "60 min").forEach { (m, label) ->
+                                                    DropdownMenuItem(
+                                                        text = { Text(label) },
+                                                        onClick = {
+                                                            sleepTimerMinutes = m
+                                                            showSleepMenu = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        // Auto / Manual Rotation
                                         PlayerPillChip(
                                             icon = ImageVector.vectorResource(R.drawable.ic_screen_rotation),
                                             label = when (rotationMode) {
@@ -853,8 +1358,18 @@ fun MediaPlayerOverlay(
                                                     PlayerRotationMode.LANDSCAPE -> "Rotation: Landscape"
                                                     PlayerRotationMode.PORTRAIT -> "Rotation: Portrait"
                                                 }
+                                                hudLevel = -1f
                                             }
                                         )
+
+                                        // Queue Sheet (if playlist has items)
+                                        if (playlist.size > 1) {
+                                            PlayerPillChip(
+                                                icon = ImageVector.vectorResource(R.drawable.ic_playlist_play),
+                                                label = "Queue (${playlist.size})",
+                                                onClick = { showQueueSheet = true }
+                                            )
+                                        }
                                     }
 
                                     IconButton(
@@ -882,7 +1397,173 @@ fun MediaPlayerOverlay(
                 }
             }
         }
+
+        // Modal Sheets
+        if (showAudioTrackSheet) {
+            AudioTrackSelectionSheet(
+                tracks = audioTracks,
+                isAudioDisabled = isAudioDisabled,
+                externalAudioName = externalAudioName,
+                canSwitchAudioStudio = !currentItem.isAudio && !audioStudioMode,
+                onSelectTrack = { choice ->
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                        .setOverrideForType(TrackSelectionOverride(choice.group, choice.trackIndex))
+                        .build()
+                    hudMessage = "Audio: ${choice.title}"
+                    hudLevel = -1f
+                },
+                onDisableAudio = {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                        .build()
+                    hudMessage = "Audio Disabled"
+                    hudLevel = -1f
+                },
+                onPickExternalAudio = { pickExternalAudioLauncher.launch(arrayOf("audio/*")) },
+                onClearExternalAudio = {
+                    pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    externalAudioUri = null
+                    externalAudioName = null
+                    hudMessage = "Restored Original Audio"
+                    hudLevel = -1f
+                },
+                onSwitchAudioStudio = { audioStudioMode = true },
+                onDismiss = { showAudioTrackSheet = false }
+            )
+        }
+
+        if (showSubtitleSheet) {
+            SubtitleSelectionSheet(
+                tracks = subtitleTracks,
+                isSubtitlesDisabled = isSubtitlesDisabled,
+                externalSubtitleName = externalSubtitleName,
+                onSelectTrack = { choice ->
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(choice.group, choice.trackIndex))
+                        .build()
+                    hudMessage = "Subtitle: ${choice.title}"
+                    hudLevel = -1f
+                },
+                onDisableSubtitles = {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                    hudMessage = "Subtitles Off"
+                    hudLevel = -1f
+                },
+                onPickExternalSubtitle = {
+                    pickExternalSubtitleLauncher.launch(
+                        arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
+                    )
+                },
+                onClearExternalSubtitle = {
+                    pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    externalSubtitleUri = null
+                    externalSubtitleName = null
+                },
+                onDismiss = { showSubtitleSheet = false }
+            )
+        }
+
+        if (showQualitySheet && currentItem.qualityOptions.isNotEmpty()) {
+            VideoQualitySheet(
+                options = currentItem.qualityOptions,
+                currentLabel = activeQualityLabel,
+                onSelectQuality = { opt ->
+                    val newIdx = currentItem.qualityOptions.indexOfFirst { it.label == opt.label }
+                    if (newIdx >= 0 && newIdx != selectedQualityIndex) {
+                        pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        selectedQualityIndex = newIdx
+                        hudMessage = "Quality: ${opt.label}"
+                        hudLevel = -1f
+                    }
+                },
+                onDismiss = { showQualitySheet = false }
+            )
+        }
+
+        if (showQueueSheet) {
+            PlaylistQueueSheet(
+                playlist = playlist,
+                currentIndex = currentIndex,
+                onSelectIndex = { idx ->
+                    if (idx in playlist.indices) {
+                        currentIndex = idx
+                    }
+                },
+                onDismiss = { showQueueSheet = false }
+            )
+        }
     }
+}
+
+private fun extractTrackChoices(tracks: Tracks, trackType: Int): List<MediaTrackChoice> {
+    val out = ArrayList<MediaTrackChoice>()
+    var counter = 1
+    for (group in tracks.groups) {
+        if (group.type != trackType) continue
+        val mediaGroup = group.mediaTrackGroup
+        for (i in 0 until group.length) {
+            val fmt = group.getTrackFormat(i)
+            val langName = fmt.language?.takeIf { it.isNotBlank() && it != "und" }?.let { code ->
+                try {
+                    Locale.forLanguageTag(code).displayLanguage.takeIf { it.isNotBlank() } ?: code.uppercase(Locale.US)
+                } catch (_: Exception) {
+                    code.uppercase(Locale.US)
+                }
+            }
+            val labelText = fmt.label?.takeIf { it.isNotBlank() }
+            val title = when {
+                labelText != null && langName != null && !labelText.contains(langName, ignoreCase = true) ->
+                    "$langName · $labelText"
+                labelText != null -> labelText
+                langName != null -> "$langName (Track $counter)"
+                else -> "Track $counter"
+            }
+            val subParts = ArrayList<String>(3)
+            if (fmt.channelCount > 0 && trackType == C.TRACK_TYPE_AUDIO) {
+                subParts.add(
+                    when (fmt.channelCount) {
+                        1 -> "Mono"
+                        2 -> "Stereo"
+                        6 -> "5.1 Surround"
+                        else -> "${fmt.channelCount}ch"
+                    }
+                )
+            }
+            if (fmt.bitrate > 0) {
+                subParts.add("${fmt.bitrate / 1000} kbps")
+            }
+            fmt.sampleMimeType?.substringAfter('/')?.uppercase(Locale.US)?.let { subParts.add(it) }
+
+            out.add(
+                MediaTrackChoice(
+                    group = mediaGroup,
+                    trackIndex = i,
+                    title = title,
+                    subtitle = subParts.joinToString(" · "),
+                    isSelected = group.isTrackSelected(i),
+                    isSupported = group.isTrackSupported(i)
+                )
+            )
+            counter++
+        }
+    }
+    return out
+}
+
+private fun queryDisplayName(context: Context, uri: Uri, fallback: String): String {
+    try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+    } catch (_: Exception) {
+    }
+    return uri.lastPathSegment?.takeIf { it.isNotBlank() } ?: fallback
 }
 
 @Composable
@@ -964,7 +1645,6 @@ private fun AudioStudioPlayerView(
 
             Spacer(modifier = Modifier.weight(0.5f))
 
-            // Artwork Card
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.82f)
@@ -1168,7 +1848,7 @@ private fun AudioStudioPlayerView(
 
 @Composable
 private fun PlayerPillChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     active: Boolean = false,
     onClick: () -> Unit
@@ -1193,7 +1873,8 @@ private fun PlayerPillChip(
                 text = label,
                 color = if (active) SkybleColors.BrandGlow else Color.White,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
     }

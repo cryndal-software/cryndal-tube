@@ -423,7 +423,7 @@ object MuxerEngine {
     private fun isGoogleVideo(url: String): Boolean =
         url.contains("googlevideo.com", ignoreCase = true)
 
-    private fun userAgentFor(url: String): String {
+    internal fun userAgentFor(url: String): String {
         if (isGoogleVideo(url)) {
             val client = queryParam(url, "c")?.uppercase(Locale.US) ?: ""
             return when (client) {
@@ -1683,14 +1683,30 @@ object MuxerEngine {
     }
 
     @Throws(Exception::class)
-    fun publish(ctx: Context, src: File, name: String, mimeType: String): Uri {
+    fun publish(
+        ctx: Context,
+        src: File,
+        name: String,
+        mimeType: String,
+        isAudio: Boolean = mimeType.startsWith("audio/")
+    ): Uri {
         val customFolderRaw = SettingsStore.init(ctx).downloadFolderUri
         if (customFolderRaw.isNotEmpty()) {
             try {
                 val treeUri = Uri.parse(customFolderRaw)
-                val folder = DocumentFile.fromTreeUri(ctx, treeUri)
-                if (folder != null && folder.canWrite()) {
-                    val created = folder.createFile(mimeType, name)
+                val rootFolder = DocumentFile.fromTreeUri(ctx, treeUri)
+                if (rootFolder != null && rootFolder.canWrite()) {
+                    val baseFolder = if (rootFolder.name.equals("Cryndal Tube", ignoreCase = true)) {
+                        rootFolder
+                    } else {
+                        findOrCreateSubfolder(rootFolder, "Cryndal Tube") ?: rootFolder
+                    }
+                    val targetFolder = if (isAudio) {
+                        findOrCreateSubfolder(baseFolder, "Audio") ?: baseFolder
+                    } else {
+                        baseFolder
+                    }
+                    val created = targetFolder.createFile(mimeType, name)
                     if (created != null) {
                         ctx.contentResolver.openOutputStream(created.uri)?.use { os ->
                             copyFile(src, os)
@@ -1702,11 +1718,17 @@ object MuxerEngine {
             }
         }
 
+        val relativeSubPath = if (isAudio) {
+            "${Environment.DIRECTORY_DOWNLOADS}/Cryndal Tube/Audio"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/Cryndal Tube"
+        }
+
         if (Build.VERSION.SDK_INT >= 29) {
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
                 put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.RELATIVE_PATH, relativeSubPath)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val cr = ctx.contentResolver
@@ -1722,7 +1744,11 @@ object MuxerEngine {
         }
 
         @Suppress("DEPRECATION")
-        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val baseDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "Cryndal Tube"
+        )
+        val dir = if (isAudio) File(baseDir, "Audio") else baseDir
         if (!dir.exists()) dir.mkdirs()
         var dest = File(dir, name)
         var n = 2
@@ -1734,6 +1760,19 @@ object MuxerEngine {
         }
         FileOutputStream(dest).use { os -> copyFile(src, os) }
         return Uri.fromFile(dest)
+    }
+
+    private fun findOrCreateSubfolder(parent: DocumentFile, name: String): DocumentFile? {
+        return try {
+            val existing = parent.findFile(name)
+            if (existing != null && existing.isDirectory && existing.canWrite()) {
+                existing
+            } else {
+                parent.createDirectory(name)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     @Throws(Exception::class)

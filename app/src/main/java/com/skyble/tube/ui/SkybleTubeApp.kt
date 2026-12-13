@@ -36,8 +36,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -70,6 +72,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
@@ -83,7 +86,9 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.skyble.tube.MainUiState
 import com.skyble.tube.R
+import com.skyble.tube.UpdateCheckUiState
 import com.skyble.tube.data.AppThemeMode
+import com.skyble.tube.data.AppUpdater
 import com.skyble.tube.data.JobStore
 import com.skyble.tube.data.MuxerEngine
 import com.skyble.tube.model.DownloadJob
@@ -106,6 +111,8 @@ fun SkybleTubeApp(
     onSubmitQuery: () -> Unit,
     onResolveSearchItem: (SearchVideoItem) -> Unit,
     onPlaySearchItem: (SearchVideoItem) -> Unit,
+    onSelectFeedCategory: (String) -> Unit,
+    onRefreshFeed: () -> Unit,
     onOpenCurrentQualitySheet: () -> Unit,
     onDismissQualitySheet: () -> Unit,
     onSetQualityAudioFilter: (Boolean) -> Unit,
@@ -127,9 +134,11 @@ fun SkybleTubeApp(
     onResetDownloadFolder: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onSelectAudioBitrate: (Int) -> Unit,
-    onCheckUpdates: () -> Unit
+    onCheckUpdates: () -> Unit,
+    onDismissStartupUpdate: () -> Unit
 ) {
     val activeThreads = state.settings.effectiveThreadCount
+    val context = LocalContext.current
 
     if (state.selectedTab != MainUiState.TAB_SEARCH &&
         !state.showSettings &&
@@ -196,6 +205,8 @@ fun SkybleTubeApp(
                                 onSubmitQuery = onSubmitQuery,
                                 onResolveSearchItem = onResolveSearchItem,
                                 onPlaySearchItem = onPlaySearchItem,
+                                onSelectFeedCategory = onSelectFeedCategory,
+                                onRefreshFeed = onRefreshFeed,
                                 onOpenCurrentQualitySheet = onOpenCurrentQualitySheet
                             )
                             MainUiState.TAB_DOWNLOADS -> DownloadsScreen(
@@ -266,6 +277,61 @@ fun SkybleTubeApp(
                 playlist = playerState.playlist,
                 initialIndex = playerState.initialIndex,
                 onClose = onClosePlayer
+            )
+        }
+
+        state.startupUpdateOffer?.let { offer ->
+            AlertDialog(
+                onDismissRequest = onDismissStartupUpdate,
+                containerColor = SkybleColors.Surface,
+                titleContentColor = SkybleColors.Ink,
+                textContentColor = SkybleColors.Muted,
+                icon = {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_bolt),
+                        contentDescription = null,
+                        tint = SkybleColors.BrandGlow,
+                        modifier = Modifier.size(30.dp)
+                    )
+                },
+                title = {
+                    Text(
+                        text = "Update Available · v${offer.version}",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = SkybleColors.Ink
+                    )
+                },
+                text = {
+                    Text(
+                        text = "A newer release of Cryndal Tube is available (you have v${state.appVersion}). Download and install the latest build for improved speed and stream support.",
+                        fontSize = 13.sp,
+                        color = SkybleColors.Muted
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            AppUpdater.open(context, offer.apkUrl ?: AppUpdater.RELEASES)
+                            onDismissStartupUpdate()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SkybleColors.Brand,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("startup_update_confirm")
+                    ) {
+                        Text("Update Now", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    PillActionChip(
+                        text = "Later",
+                        backgroundColor = SkybleColors.SurfaceMuted,
+                        textColor = SkybleColors.Ink,
+                        modifier = Modifier.testTag("startup_update_dismiss"),
+                        onClick = onDismissStartupUpdate
+                    )
+                }
             )
         }
     }
@@ -480,6 +546,8 @@ private fun ExploreDownloadScreen(
     onSubmitQuery: () -> Unit,
     onResolveSearchItem: (SearchVideoItem) -> Unit,
     onPlaySearchItem: (SearchVideoItem) -> Unit,
+    onSelectFeedCategory: (String) -> Unit,
+    onRefreshFeed: () -> Unit,
     onOpenCurrentQualitySheet: () -> Unit
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -703,6 +771,25 @@ private fun ExploreDownloadScreen(
         }
 
         if (state.searchResults.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Search Results (${state.searchResults.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SkybleColors.Ink
+                    )
+                    PillActionChip(
+                        text = "Home Feed",
+                        backgroundColor = SkybleColors.SurfaceMuted,
+                        textColor = SkybleColors.Ink,
+                        onClick = onClearQuery
+                    )
+                }
+            }
             items(state.searchResults, key = { it.videoId }) { item ->
                 YouTubeSearchResultCard(
                     item = item,
@@ -712,16 +799,108 @@ private fun ExploreDownloadScreen(
             }
         } else if (!state.isBusy && state.resolvedMedia == null) {
             item {
-                val engineNote = if (threadCount > 1) {
-                    "${threadCount}x multi-thread engine"
-                } else {
-                    "Single-thread engine"
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "Recommended Videos",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SkybleColors.Ink
+                            )
+                            Text(
+                                text = "YouTube · ${state.selectedFeedCategory} · ${threadCount}x engine",
+                                fontSize = 11.sp,
+                                color = SkybleColors.Muted
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefreshFeed,
+                            modifier = Modifier.testTag("refresh_feed_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Refresh Feed",
+                                tint = SkybleColors.Muted
+                            )
+                        }
+                    }
+
+                    val categories = listOf("Trending", "Music", "Gaming", "Tech", "Movies", "News")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(categories) { cat ->
+                            val selected = state.selectedFeedCategory == cat
+                            Surface(
+                                color = if (selected) SkybleColors.Brand else SkybleColors.Surface,
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) SkybleColors.Brand else SkybleColors.Line
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { onSelectFeedCategory(cat) }
+                                    .testTag("feed_cat_${cat.lowercase(Locale.US)}")
+                            ) {
+                                Text(
+                                    text = cat,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) Color.White else SkybleColors.Ink,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
                 }
-                StudioEmptyCard(
-                    icon = ImageVector.vectorResource(R.drawable.ic_bolt),
-                    title = "Search any video or paste a link",
-                    subtitle = "Supports YouTube 4K (2160p), 320 kbps audio, Facebook, Instagram, TikTok, SoundCloud & Bandcamp · $engineNote"
-                )
+            }
+
+            if (state.isLoadingFeed && state.recommendedFeed.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = SkybleColors.Surface,
+                        border = BorderStroke(1.dp, SkybleColors.Line),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(color = SkybleColors.Brand)
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Loading recommended videos…",
+                                color = SkybleColors.Muted,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            } else if (state.recommendedFeed.isNotEmpty()) {
+                items(state.recommendedFeed, key = { "feed_${it.videoId}" }) { item ->
+                    YouTubeSearchResultCard(
+                        item = item,
+                        onPlay = { onPlaySearchItem(item) },
+                        onDownload = { onResolveSearchItem(item) }
+                    )
+                }
+            } else {
+                item {
+                    val engineNote = if (threadCount > 1) {
+                        "${threadCount}x multi-thread engine"
+                    } else {
+                        "Single-thread engine"
+                    }
+                    StudioEmptyCard(
+                        icon = ImageVector.vectorResource(R.drawable.ic_bolt),
+                        title = "Search any video or paste a link",
+                        subtitle = "Supports YouTube 4K (2160p), 320 kbps audio, Facebook, Instagram, TikTok, SoundCloud & Bandcamp · $engineNote"
+                    )
+                }
             }
         }
     }

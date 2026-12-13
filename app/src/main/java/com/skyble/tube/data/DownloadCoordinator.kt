@@ -182,7 +182,8 @@ object DownloadCoordinator {
                     s.save(updated, persistToDisk = true)
                     refreshLists()
                     val folderLabel = SettingsStore.current().downloadFolderLabel
-                    _toasts.tryEmit("Saved to $folderLabel")
+                    val destLabel = if (updated.isAudio) "$folderLabel/Audio" else folderLabel
+                    _toasts.tryEmit("Saved to $destLabel")
                     DownloadService.notifyCompletion(
                         context = appCtx,
                         title = updated.title.ifEmpty { updated.name },

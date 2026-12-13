@@ -133,6 +133,8 @@ class MainActivity : ComponentActivity() {
                     onSubmitQuery = viewModel::submitQuery,
                     onResolveSearchItem = { item -> viewModel.resolveUrl(item.url) },
                     onPlaySearchItem = viewModel::playYouTubeSearchItem,
+                    onSelectFeedCategory = viewModel::selectFeedCategory,
+                    onRefreshFeed = viewModel::refreshRecommendedFeed,
                     onOpenCurrentQualitySheet = viewModel::openQualitySheetForCurrent,
                     onDismissQualitySheet = viewModel::dismissQualitySheet,
                     onSetQualityAudioFilter = viewModel::setQualitySheetAudioFilter,
@@ -158,7 +160,8 @@ class MainActivity : ComponentActivity() {
                     onResetDownloadFolder = viewModel::resetDownloadFolder,
                     onToggleNotifications = viewModel::setShowNotifications,
                     onSelectAudioBitrate = viewModel::setPreferredAudioKbps,
-                    onCheckUpdates = viewModel::checkForUpdates
+                    onCheckUpdates = viewModel::checkForUpdates,
+                    onDismissStartupUpdate = viewModel::dismissStartupUpdateOffer
                 )
             }
         }
