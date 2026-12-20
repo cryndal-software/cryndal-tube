@@ -67,18 +67,40 @@ class SharePopupActivity : ComponentActivity() {
 
     private var pendingOption: StreamOption? = null
     private var pendingResult: ResolutionResult? = null
+    private var promptedNotification = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        val opt = pendingOption
+        val res = pendingResult
+        pendingOption = null
+        pendingResult = null
         if (granted) {
-            val opt = pendingOption
-            val res = pendingResult
             if (opt != null && res != null) {
                 triggerDownload(opt, res)
             }
         } else {
             Toast.makeText(this, "Storage permission is required", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(
+                this,
+                "Notification permission denied · Downloads will still run",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        val opt = pendingOption
+        val res = pendingResult
+        pendingOption = null
+        pendingResult = null
+        if (opt != null && res != null) {
+            triggerDownload(opt, res)
         }
     }
 
@@ -92,6 +114,11 @@ class SharePopupActivity : ComponentActivity() {
             Toast.makeText(this, "No supported video link found", Toast.LENGTH_SHORT).show()
             finish()
             return
+        }
+
+        if (savedInstanceState == null && Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission()) {
+            promptedNotification = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
         setContent {
@@ -239,6 +266,14 @@ class SharePopupActivity : ComponentActivity() {
         }
     }
 
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun handleDownloadClick(option: StreamOption, res: ResolutionResult) {
         if (Build.VERSION.SDK_INT <= 28 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -247,6 +282,13 @@ class SharePopupActivity : ComponentActivity() {
             pendingOption = option
             pendingResult = res
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission() && !promptedNotification) {
+            promptedNotification = true
+            pendingOption = option
+            pendingResult = res
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
         triggerDownload(option, res)

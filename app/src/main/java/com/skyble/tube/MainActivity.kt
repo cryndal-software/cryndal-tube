@@ -75,6 +75,8 @@ class MainActivity : ComponentActivity() {
             viewModel.handleIncomingIntent(intent)
             if (viewModel.wantsWritePermission() && !viewModel.hasWritePermission()) {
                 writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else if (Build.VERSION.SDK_INT >= 33 && !viewModel.hasNotificationPermission()) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
 
@@ -115,7 +117,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             UiEvent.RequestNotificationPermission -> {
-                                if (Build.VERSION.SDK_INT >= 33) {
+                                if (Build.VERSION.SDK_INT >= 33 && !viewModel.hasNotificationPermission()) {
                                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                 }
                             }
