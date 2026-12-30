@@ -16,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import com.skyble.tube.data.AppSettings
 import com.skyble.tube.data.AppThemeMode
 import com.skyble.tube.data.AppUpdater
+import com.skyble.tube.data.DecoderMode
 import com.skyble.tube.data.DownloadCoordinator
 import com.skyble.tube.data.NpeResolver
 import com.skyble.tube.data.SettingsStore
@@ -85,7 +86,7 @@ data class MainUiState(
     val activePlayer: ActivePlayerState? = null,
     val showSettings: Boolean = false,
     val settings: AppSettings = AppSettings(),
-    val appVersion: String = "2.1",
+    val appVersion: String = "2.1.0",
     val updateState: UpdateCheckUiState = UpdateCheckUiState.Idle,
     val startupUpdateOffer: UpdateCheckUiState.Available? = null
 ) {
@@ -513,7 +514,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 thumbnailUrl = item.thumbnailUrl,
                                 isAudio = false,
                                 qualityOptions = qualityOptions,
-                                currentQualityLabel = primaryOpt.quality
+                                currentQualityLabel = primaryOpt.quality,
+                                subtitleOptions = result?.subtitles ?: emptyList()
                             )
                         ),
                         initialIndex = 0
@@ -563,7 +565,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             title = res.title.ifBlank { "Cryndal Media" },
             videoId = res.videoId,
             thumbnailUrl = res.thumbnailUrl,
-            sourceLabel = res.source.displayName
+            sourceLabel = res.source.displayName,
+            subtitles = res.subtitles
         )
 
         val threads = _uiState.value.settings.effectiveThreadCount
@@ -658,7 +661,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     subtitle = "${item.sourceLabel.ifEmpty { "Downloaded" }} · ${item.quality}",
                     thumbnailUrl = item.thumbnailUrl,
                     isAudio = item.isAudio,
-                    bitrateLabel = if (item.isAudio) item.quality else ""
+                    bitrateLabel = if (item.isAudio) item.quality else "",
+                    subtitleUri = item.subtitleUri,
+                    subtitleName = item.subtitleName,
+                    localFileName = item.name
                 )
             )
         }
@@ -680,7 +686,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             uri = uri.toString(),
                             title = title,
                             subtitle = "Local File",
-                            isAudio = isAudio
+                            isAudio = isAudio,
+                            localFileName = title
                         )
                     ),
                     initialIndex = 0
@@ -737,6 +744,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPreferredAudioKbps(kbps: Int) {
         SettingsStore.setPreferredAudioKbps(appContext, kbps)
+    }
+
+    fun setAutoDownloadSubtitles(enabled: Boolean) {
+        SettingsStore.setAutoDownloadSubtitles(appContext, enabled)
+    }
+
+    fun setDecoderMode(mode: DecoderMode) {
+        SettingsStore.setDecoderMode(appContext, mode)
+    }
+
+    fun setSubtitleTextScale(scale: Float) {
+        SettingsStore.setSubtitleTextScale(appContext, scale)
+    }
+
+    fun setSubtitleBackground(enabled: Boolean) {
+        SettingsStore.setSubtitleBackground(appContext, enabled)
     }
 
     fun checkForUpdates() {

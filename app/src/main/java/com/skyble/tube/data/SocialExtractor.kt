@@ -63,7 +63,8 @@ object SocialExtractor {
                             }
                             npe.copy(
                                 title = npe.title.ifBlank { vr.title },
-                                options = merged
+                                options = merged,
+                                subtitles = npe.subtitles.ifEmpty { vr.subtitles }
                             )
                         }
                         npe.options.isNotEmpty() -> npe

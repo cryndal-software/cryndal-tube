@@ -2,6 +2,7 @@ package com.skyble.tube.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -76,6 +77,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +92,7 @@ import com.skyble.tube.R
 import com.skyble.tube.UpdateCheckUiState
 import com.skyble.tube.data.AppThemeMode
 import com.skyble.tube.data.AppUpdater
+import com.skyble.tube.data.DecoderMode
 import com.skyble.tube.data.JobStore
 import com.skyble.tube.data.MuxerEngine
 import com.skyble.tube.model.DownloadJob
@@ -135,6 +138,10 @@ fun SkybleTubeApp(
     onResetDownloadFolder: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onSelectAudioBitrate: (Int) -> Unit,
+    onToggleAutoSubtitles: (Boolean) -> Unit = {},
+    onSelectDecoderMode: (DecoderMode) -> Unit = {},
+    onChangeSubtitleTextScale: (Float) -> Unit = {},
+    onToggleSubtitleBackground: (Boolean) -> Unit = {},
     onCheckUpdates: () -> Unit,
     onDismissStartupUpdate: () -> Unit
 ) {
@@ -187,6 +194,7 @@ fun SkybleTubeApp(
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     StudioTopBar(
                         threadCount = activeThreads,
+                        appVersion = state.appVersion,
                         onOpenSettings = onOpenSettings
                     )
 
@@ -277,6 +285,8 @@ fun SkybleTubeApp(
                 onResetDownloadFolder = onResetDownloadFolder,
                 onToggleNotifications = onToggleNotifications,
                 onSelectAudioBitrate = onSelectAudioBitrate,
+                onToggleAutoSubtitles = onToggleAutoSubtitles,
+                onSelectDecoderMode = onSelectDecoderMode,
                 onCheckUpdates = onCheckUpdates,
                 onClose = onDismissSettings
             )
@@ -286,6 +296,12 @@ fun SkybleTubeApp(
             MediaPlayerOverlay(
                 playlist = playerState.playlist,
                 initialIndex = playerState.initialIndex,
+                decoderMode = state.settings.decoderMode,
+                subtitleTextScale = state.settings.subtitleTextScale,
+                subtitleBackground = state.settings.subtitleBackground,
+                onChangeDecoderMode = onSelectDecoderMode,
+                onChangeSubtitleTextScale = onChangeSubtitleTextScale,
+                onToggleSubtitleBackground = onToggleSubtitleBackground,
                 onClose = onClosePlayer
             )
         }
@@ -350,17 +366,13 @@ fun SkybleTubeApp(
 @Composable
 private fun StudioTopBar(
     threadCount: Int,
+    appVersion: String,
     onOpenSettings: () -> Unit
 ) {
     val bgColor = SkybleColors.Bg
     val tintColor = SkybleColors.TopBarTint
-    val brandColor = SkybleColors.Brand
-    val brandDeep = SkybleColors.BrandDeep
     val topBarBrush = remember(bgColor, tintColor) {
         Brush.horizontalGradient(listOf(bgColor, tintColor, bgColor))
-    }
-    val logoBrush = remember(brandColor, brandDeep) {
-        Brush.linearGradient(listOf(brandColor, brandDeep))
     }
 
     Row(
@@ -371,21 +383,16 @@ private fun StudioTopBar(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
+        Image(
+            painter = painterResource(id = R.drawable.cryndal_icon_prism),
+            contentDescription = "Cryndal Tube",
+            contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(logoBrush),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-        Spacer(modifier = Modifier.width(10.dp))
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, SkybleColors.Brand.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+        )
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -402,7 +409,8 @@ private fun StudioTopBar(
                 Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                     color = SkybleColors.BrandSoft,
-                    shape = RoundedCornerShape(6.dp)
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(0.5.dp, SkybleColors.Brand.copy(alpha = 0.45f))
                 ) {
                     Text(
                         text = if (threadCount > 1) "4K · ${threadCount}x" else "4K · 1x",
@@ -414,7 +422,7 @@ private fun StudioTopBar(
                 }
             }
             Text(
-                text = "YouTube · Facebook · Instagram · TikTok · Player",
+                text = "v$appVersion · 4K · Auto SRT · HW/SW Player",
                 fontSize = 11.sp,
                 color = SkybleColors.Muted,
                 maxLines = 1,
@@ -641,15 +649,12 @@ private fun ExploreDownloadScreen(
                             )
                         }
                         if (queryInput.isNotEmpty()) {
-                            IconButton(
-                                onClick = onClearQuery,
-                                modifier = Modifier.size(28.dp)
-                            ) {
+                            IconButton(onClick = onClearQuery) {
                                 Icon(
                                     imageVector = Icons.Default.Clear,
                                     contentDescription = "Clear",
                                     tint = SkybleColors.Muted,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -968,17 +973,36 @@ private fun ResolvedMediaCard(
                 Spacer(modifier = Modifier.width(12.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Surface(
-                    color = SkybleColors.BrandSoft,
-                    shape = RoundedCornerShape(6.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = result.source.displayName,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SkybleColors.BrandGlow,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    Surface(
+                        color = SkybleColors.BrandSoft,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = result.source.displayName,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkybleColors.BrandGlow,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (result.subtitles.isNotEmpty()) {
+                        Surface(
+                            color = SkybleColors.EmeraldSoft,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "CC · ${result.subtitles.size} Sub",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkybleColors.Emerald,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -1144,18 +1168,37 @@ fun QualityPickerSheetContent(
                 Spacer(modifier = Modifier.width(12.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Surface(
-                    color = SkybleColors.BrandSoft,
-                    shape = RoundedCornerShape(6.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val threadLabel = if (threadCount > 1) "${threadCount}x Threads" else "1x Thread"
-                    Text(
-                        text = "${result.source.displayName} · $threadLabel",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SkybleColors.BrandGlow,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
+                    Surface(
+                        color = SkybleColors.BrandSoft,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        val threadLabel = if (threadCount > 1) "${threadCount}x Threads" else "1x Thread"
+                        Text(
+                            text = "${result.source.displayName} · $threadLabel",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkybleColors.BrandGlow,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (result.subtitles.isNotEmpty()) {
+                        Surface(
+                            color = SkybleColors.EmeraldSoft,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "SRT Ready",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = SkybleColors.Emerald,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
@@ -1626,7 +1669,33 @@ private fun DoneJobCard(
                             append(JobStore.whenText(job.finished))
                         }
                     }
-                    Text(text = meta, fontSize = 12.sp, color = SkybleColors.Muted)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = meta,
+                            fontSize = 12.sp,
+                            color = SkybleColors.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (job.subtitleUri.isNotEmpty()) {
+                            Surface(
+                                color = SkybleColors.EmeraldSoft,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "SRT",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SkybleColors.Emerald,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -1703,7 +1772,7 @@ private fun PlayerLibraryScreen(
                         color = SkybleColors.Ink
                     )
                     Text(
-                        text = "Gesture controls, playback speed, PiP, sleep timer & audio studio",
+                        text = "HW/SW decoder, styled subtitles, gestures, speed, PiP & audio studio",
                         fontSize = 12.sp,
                         color = SkybleColors.Muted
                     )

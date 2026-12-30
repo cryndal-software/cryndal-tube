@@ -45,8 +45,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.TrackGroup
 import com.skyble.tube.R
+import com.skyble.tube.data.DecoderMode
 import com.skyble.tube.model.PlayerMediaItem
 import com.skyble.tube.model.PlayerQualityOption
+import com.skyble.tube.model.SubtitleOption
 import com.skyble.tube.ui.theme.SkybleColors
 
 data class MediaTrackChoice(
@@ -257,12 +259,20 @@ fun AudioTrackSelectionSheet(
 @Composable
 fun SubtitleSelectionSheet(
     tracks: List<MediaTrackChoice>,
+    streamSubtitles: List<SubtitleOption>,
+    activeStreamSubtitleUrl: String?,
+    isLoadingRemoteSub: Boolean,
     isSubtitlesDisabled: Boolean,
     externalSubtitleName: String?,
+    textScale: Float,
+    backgroundEnabled: Boolean,
     onSelectTrack: (MediaTrackChoice) -> Unit,
+    onSelectStreamSubtitle: (SubtitleOption) -> Unit,
     onDisableSubtitles: () -> Unit,
     onPickExternalSubtitle: () -> Unit,
     onClearExternalSubtitle: () -> Unit,
+    onSelectTextScale: (Float) -> Unit,
+    onToggleBackground: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -281,22 +291,86 @@ fun SubtitleSelectionSheet(
             SheetHeader(
                 icon = ImageVector.vectorResource(R.drawable.ic_subtitles),
                 title = "Subtitles & Captions",
-                subtitle = "Select embedded caption track or load an .srt / .vtt file",
+                subtitle = if (isLoadingRemoteSub) {
+                    "Loading caption track…"
+                } else {
+                    "Embedded, online captions, or local .srt / .vtt / .ass files"
+                },
                 onDismiss = onDismiss
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Subtitle Style quick bar (Size + Background)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SkybleColors.SurfaceElevated,
+                border = BorderStroke(1.dp, SkybleColors.Line),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Size",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SkybleColors.Muted
+                    )
+                    listOf(0.85f to "S", 1.0f to "M", 1.2f to "L", 1.45f to "XL").forEach { (scale, label) ->
+                        val active = kotlin.math.abs(textScale - scale) < 0.08f
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (active) SkybleColors.Brand else SkybleColors.SurfaceMuted,
+                            modifier = Modifier
+                                .clickable { onSelectTextScale(scale) }
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (active) Color.White else SkybleColors.Ink,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (backgroundEnabled) SkybleColors.BrandSoft else SkybleColors.SurfaceMuted,
+                        border = BorderStroke(
+                            1.dp,
+                            if (backgroundEnabled) SkybleColors.Brand.copy(alpha = 0.5f) else SkybleColors.Line
+                        ),
+                        modifier = Modifier.clickable { onToggleBackground(!backgroundEnabled) }
+                    ) {
+                        Text(
+                            text = if (backgroundEnabled) "Box On" else "Box Off",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (backgroundEnabled) SkybleColors.BrandGlow else SkybleColors.Muted,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp),
+                    .heightIn(max = 330.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item {
                     TrackOptionRow(
                         title = "Off (Hide Subtitles)",
                         subtitle = "No captions displayed",
-                        selected = isSubtitlesDisabled || tracks.none { it.isSelected },
+                        selected = isSubtitlesDisabled || (tracks.none { it.isSelected } && activeStreamSubtitleUrl == null),
                         enabled = true,
                         onClick = {
                             onDisableSubtitles()
@@ -305,10 +379,58 @@ fun SubtitleSelectionSheet(
                     )
                 }
 
+                if (externalSubtitleName != null) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = SkybleColors.EmeraldSoft,
+                            border = BorderStroke(1.dp, SkybleColors.Emerald.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = ImageVector.vectorResource(R.drawable.ic_subtitles),
+                                    contentDescription = null,
+                                    tint = SkybleColors.Emerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Active Subtitle File",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = SkybleColors.Ink
+                                    )
+                                    Text(
+                                        text = externalSubtitleName,
+                                        fontSize = 11.sp,
+                                        color = SkybleColors.Muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                PillActionChip(
+                                    text = "Remove",
+                                    backgroundColor = SkybleColors.BadSoft,
+                                    textColor = SkybleColors.Bad,
+                                    onClick = {
+                                        onClearExternalSubtitle()
+                                        onDismiss()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 itemsIndexed(tracks) { _, item ->
                     TrackOptionRow(
                         title = item.title,
-                        subtitle = item.subtitle,
+                        subtitle = item.subtitle.ifEmpty { "Embedded / Loaded Track" },
                         selected = item.isSelected && !isSubtitlesDisabled,
                         enabled = item.isSupported,
                         onClick = {
@@ -318,15 +440,29 @@ fun SubtitleSelectionSheet(
                     )
                 }
 
-                if (externalSubtitleName != null) {
+                if (streamSubtitles.isNotEmpty()) {
                     item {
+                        Text(
+                            text = "ONLINE CAPTIONS (${streamSubtitles.size})",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SkybleColors.Muted,
+                            modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                        )
+                    }
+                    itemsIndexed(streamSubtitles) { _, sub ->
+                        val active = activeStreamSubtitleUrl == sub.url && !isSubtitlesDisabled
                         TrackOptionRow(
-                            title = "External: $externalSubtitleName",
-                            subtitle = "Tap to remove loaded subtitle file",
-                            selected = false,
+                            title = sub.label,
+                            subtitle = if (sub.isAutoGenerated) {
+                                "${sub.languageCode.uppercase()} · Auto-generated SRT"
+                            } else {
+                                "${sub.languageCode.uppercase()} · SRT Caption"
+                            },
+                            selected = active,
                             enabled = true,
                             onClick = {
-                                onClearExternalSubtitle()
+                                onSelectStreamSubtitle(sub)
                                 onDismiss()
                             }
                         )
@@ -358,7 +494,7 @@ fun SubtitleSelectionSheet(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Load External Subtitle (.srt / .vtt)",
+                                text = "Load External Subtitle (.srt / .vtt / .ass)",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SkybleColors.BrandGlow
@@ -368,6 +504,58 @@ fun SubtitleSelectionSheet(
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DecoderModeSheet(
+    currentMode: DecoderMode,
+    activeCodecName: String,
+    activeIsSoftware: Boolean,
+    onSelectMode: (DecoderMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = SkybleColors.Surface,
+        contentColor = SkybleColors.Ink
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            SheetHeader(
+                icon = ImageVector.vectorResource(R.drawable.ic_bolt),
+                title = "Video Decoder (HW / SW)",
+                subtitle = if (activeCodecName.isNotEmpty()) {
+                    "Active: ${if (activeIsSoftware) "SW" else "HW"} · $activeCodecName"
+                } else {
+                    "Switch between Hardware GPU and Software CPU decoding"
+                },
+                onDismiss = onDismiss
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DecoderMode.entries.forEach { mode ->
+                    TrackOptionRow(
+                        title = mode.title,
+                        subtitle = mode.subtitle,
+                        selected = mode == currentMode,
+                        enabled = true,
+                        onClick = {
+                            onSelectMode(mode)
+                            onDismiss()
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

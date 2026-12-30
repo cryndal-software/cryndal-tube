@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import com.skyble.tube.model.DownloadJob
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.StreamOption
+import com.skyble.tube.model.SubtitleOption
 import com.skyble.tube.service.DownloadService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +81,8 @@ object DownloadCoordinator {
         title: String,
         videoId: String,
         thumbnailUrl: String = "",
-        sourceLabel: String = "YouTube"
+        sourceLabel: String = "YouTube",
+        subtitles: List<SubtitleOption> = emptyList()
     ): DownloadJob {
         val s = ensureStore(context)
         val base = JobStore.cleanName(title)
@@ -115,13 +117,17 @@ object DownloadCoordinator {
                 isWebM = option.isWebM
             )
         )
-        runMuxerJob(context.applicationContext, created)
+        runMuxerJob(context.applicationContext, created, subtitles)
         refreshLists()
         DownloadService.start(context.applicationContext)
         return created
     }
 
-    private fun runMuxerJob(appCtx: Context, initialJob: DownloadJob) {
+    private fun runMuxerJob(
+        appCtx: Context,
+        initialJob: DownloadJob,
+        subtitles: List<SubtitleOption> = emptyList()
+    ) {
         val s = ensureStore(appCtx)
         val running = initialJob.copy(
             state = DownloadJob.STATE_RUNNING,
@@ -142,6 +148,7 @@ object DownloadCoordinator {
             needsAudioExtraction = running.needsAudioExtraction,
             targetAudioBitrate = running.targetAudioBitrate,
             isWebM = running.isWebM,
+            subtitles = subtitles,
             listener = object : MuxerEngine.Listener {
                 override fun progress(
                     done: Long,
@@ -217,6 +224,19 @@ object DownloadCoordinator {
                         detail = err
                     )
                 }
+
+                override fun onSubtitleSaved(uri: String, name: String, languageCode: String) {
+                    val live = s.byId(running.id) ?: return
+                    s.save(
+                        live.copy(
+                            subtitleUri = uri,
+                            subtitleName = name,
+                            subtitleLang = languageCode
+                        ),
+                        persistToDisk = true
+                    )
+                    refreshLists()
+                }
             }
         )
         tasks[running.id] = task
@@ -278,7 +298,8 @@ object DownloadCoordinator {
                 title = job.title,
                 videoId = id,
                 thumbnailUrl = job.thumbnailUrl,
-                sourceLabel = job.sourceLabel.ifEmpty { "YouTube" }
+                sourceLabel = job.sourceLabel.ifEmpty { "YouTube" },
+                subtitles = res?.subtitles ?: emptyList()
             )
         }
     }

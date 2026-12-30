@@ -15,6 +15,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.skyble.tube.model.StreamOption
+import com.skyble.tube.model.SubtitleOption
 import okhttp3.Call
 import okhttp3.Request
 import java.io.File
@@ -52,6 +53,7 @@ object MuxerEngine {
 
         fun done(uri: String, name: String, bytes: Long)
         fun fail(message: String)
+        fun onSubtitleSaved(uri: String, name: String, languageCode: String) {}
     }
 
     class Task {
@@ -135,6 +137,7 @@ object MuxerEngine {
         needsAudioExtraction: Boolean,
         targetAudioBitrate: Int,
         isWebM: Boolean,
+        subtitles: List<SubtitleOption> = emptyList(),
         listener: Listener
     ): Task {
         val task = Task()
@@ -154,6 +157,7 @@ object MuxerEngine {
                 needsAudioExtraction = needsAudioExtraction,
                 targetAudioBitrate = targetAudioBitrate,
                 isWebM = isWebM,
+                subtitles = subtitles,
                 configuredThreads = threadSetting,
                 listener = listener
             )
@@ -174,6 +178,7 @@ object MuxerEngine {
         needsAudioExtraction: Boolean,
         targetAudioBitrate: Int,
         isWebM: Boolean,
+        subtitles: List<SubtitleOption>,
         configuredThreads: Int,
         listener: Listener
     ) {
@@ -339,6 +344,28 @@ object MuxerEngine {
             val mime = if (finalIsWebM) "video/webm" else "video/mp4"
             val saved = publish(ctx, mf, finalName, mime)
             if (task.cancelled) throw Exception("Cancelled")
+            if (SettingsStore.init(ctx).autoDownloadSubtitles) {
+                try {
+                    val bestSub = SubtitleHelper.pickBestSubtitle(subtitles)
+                    if (bestSub != null) {
+                        post(listener, bytes, bytes, "Saving subtitle (${bestSub.label})", "", 1, 99)
+                        val srtText = SubtitleHelper.fetchAsSrt(bestSub.url, task)
+                        if (!srtText.isNullOrBlank()) {
+                            val subSaved = SubtitleHelper.publishSidecarSubtitle(ctx, finalName, srtText)
+                            if (subSaved != null) {
+                                mainHandler.post {
+                                    listener.onSubtitleSaved(
+                                        subSaved.first.toString(),
+                                        subSaved.second,
+                                        bestSub.languageCode
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
             finished(listener, saved, finalName, bytes)
         } catch (e: Throwable) {
             failed(listener, shortMessage(e))

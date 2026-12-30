@@ -2,6 +2,7 @@ package com.skyble.tube.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,8 +43,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +57,7 @@ import com.skyble.tube.UpdateCheckUiState
 import com.skyble.tube.data.AppSettings
 import com.skyble.tube.data.AppThemeMode
 import com.skyble.tube.data.AppUpdater
+import com.skyble.tube.data.DecoderMode
 import com.skyble.tube.ui.theme.SkybleColors
 
 @Composable
@@ -68,6 +72,8 @@ fun SettingsScreen(
     onResetDownloadFolder: () -> Unit,
     onToggleNotifications: (Boolean) -> Unit,
     onSelectAudioBitrate: (Int) -> Unit,
+    onToggleAutoSubtitles: (Boolean) -> Unit,
+    onSelectDecoderMode: (DecoderMode) -> Unit,
     onCheckUpdates: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -118,7 +124,7 @@ fun SettingsScreen(
                         color = SkybleColors.Ink
                     )
                     Text(
-                        text = "Appearance · Downloads · Background Service · About",
+                        text = "Appearance · Downloads · Player & Subtitles · About",
                         fontSize = 11.sp,
                         color = SkybleColors.Muted,
                         maxLines = 1,
@@ -335,6 +341,77 @@ fun SettingsScreen(
                     }
                 }
 
+                // 4b. Video Player & Subtitles
+                item {
+                    SettingsSectionCard(
+                        icon = ImageVector.vectorResource(R.drawable.ic_subtitles),
+                        title = "Player & Subtitles",
+                        subtitle = "Automatic SRT caption saving and hardware/software video decoding"
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-Download Subtitles (.srt)",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SkybleColors.Ink
+                                )
+                                Text(
+                                    text = "Save matching captions alongside every downloaded video when available",
+                                    fontSize = 11.sp,
+                                    color = SkybleColors.Muted
+                                )
+                            }
+                            Switch(
+                                checked = settings.autoDownloadSubtitles,
+                                onCheckedChange = onToggleAutoSubtitles,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = SkybleColors.Brand
+                                ),
+                                modifier = Modifier.testTag("auto_subtitles_switch")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Default Video Decoder",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SkybleColors.Muted
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            DecoderMode.entries.forEach { mode ->
+                                SelectableChip(
+                                    label = when (mode) {
+                                        DecoderMode.AUTO -> "Auto"
+                                        DecoderMode.HW -> "HW"
+                                        DecoderMode.SW -> "SW"
+                                    },
+                                    selected = settings.decoderMode == mode,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("decoder_mode_${mode.name.lowercase()}"),
+                                    onClick = { onSelectDecoderMode(mode) }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = settings.decoderMode.subtitle,
+                            fontSize = 11.sp,
+                            color = SkybleColors.Muted
+                        )
+                    }
+                }
+
                 // 5. About Cryndal Tube
                 item {
                     Surface(
@@ -345,24 +422,15 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
+                                Image(
+                                    painter = painterResource(id = R.drawable.cryndal_icon_prism),
+                                    contentDescription = "Cryndal Tube Logo",
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(44.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(SkybleColors.Brand, SkybleColors.BrandDeep)
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayArrow,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
+                                        .border(1.dp, SkybleColors.Brand.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -393,7 +461,7 @@ fun SettingsScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Powered by NewPipeExtractor & OkHttp for 4K video and 320 kbps audio downloads, with Android 5.0+ support and built-in media player.",
+                                text = "Powered by NewPipeExtractor & OkHttp for 4K video, auto-saved SRT subtitles, and 320 kbps audio downloads — plus a built-in HW/SW media player.",
                                 fontSize = 12.sp,
                                 color = SkybleColors.Muted
                             )

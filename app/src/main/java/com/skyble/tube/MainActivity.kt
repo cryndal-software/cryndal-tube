@@ -163,6 +163,10 @@ class MainActivity : ComponentActivity() {
                     onResetDownloadFolder = viewModel::resetDownloadFolder,
                     onToggleNotifications = viewModel::setShowNotifications,
                     onSelectAudioBitrate = viewModel::setPreferredAudioKbps,
+                    onToggleAutoSubtitles = viewModel::setAutoDownloadSubtitles,
+                    onSelectDecoderMode = viewModel::setDecoderMode,
+                    onChangeSubtitleTextScale = viewModel::setSubtitleTextScale,
+                    onToggleSubtitleBackground = viewModel::setSubtitleBackground,
                     onCheckUpdates = viewModel::checkForUpdates,
                     onDismissStartupUpdate = viewModel::dismissStartupUpdateOffer
                 )

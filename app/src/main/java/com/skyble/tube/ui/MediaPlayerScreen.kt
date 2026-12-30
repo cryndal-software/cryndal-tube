@@ -5,6 +5,7 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -64,6 +65,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +75,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,16 +110,27 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.SubtitleView
 import coil3.compose.AsyncImage
 import com.skyble.tube.R
+import com.skyble.tube.data.DecoderMode
+import com.skyble.tube.data.SubtitleHelper
 import com.skyble.tube.model.PlayerMediaItem
 import com.skyble.tube.player.CryndalHttpDataSource
+import com.skyble.tube.player.DecoderFactory
 import com.skyble.tube.ui.theme.SkybleColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 
@@ -131,11 +145,18 @@ private enum class PlayerRotationMode {
 fun MediaPlayerOverlay(
     playlist: List<PlayerMediaItem>,
     initialIndex: Int,
+    decoderMode: DecoderMode = DecoderMode.AUTO,
+    subtitleTextScale: Float = 1.0f,
+    subtitleBackground: Boolean = true,
+    onChangeDecoderMode: (DecoderMode) -> Unit = {},
+    onChangeSubtitleTextScale: (Float) -> Unit = {},
+    onToggleSubtitleBackground: (Boolean) -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val configuration = LocalConfiguration.current
+    val coroutineScope = rememberCoroutineScope()
     val isCurrentlyLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val isInPipMode = Build.VERSION.SDK_INT >= 26 && activity?.isInPictureInPictureMode == true
     val audioManager = remember {
@@ -158,6 +179,16 @@ fun MediaPlayerOverlay(
     var shuffleEnabled by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var showRemainingTime by remember { mutableStateOf(false) }
+
+    // HW / SW Decoder state
+    var activeDecoderMode by remember(decoderMode) { mutableStateOf(decoderMode) }
+    var activeCodecName by remember(activeDecoderMode) { mutableStateOf("") }
+    var activeCodecIsSoftware by remember(activeDecoderMode) { mutableStateOf(activeDecoderMode == DecoderMode.SW) }
+    var autoSwFallbackDone by remember(currentItem.uri) { mutableStateOf(false) }
+
+    // Subtitle appearance state
+    var localSubtitleScale by remember(subtitleTextScale) { mutableFloatStateOf(subtitleTextScale) }
+    var localSubtitleBg by remember(subtitleBackground) { mutableStateOf(subtitleBackground) }
 
     // Quality switching & auto-fallback state
     var selectedQualityIndex by remember(currentItem.uri) {
@@ -182,6 +213,11 @@ fun MediaPlayerOverlay(
     var externalAudioName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
     var externalSubtitleUri by remember(currentItem.uri) { mutableStateOf<Uri?>(null) }
     var externalSubtitleName by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+    var externalSubtitleMime by remember(currentItem.uri) { mutableStateOf(MimeTypes.APPLICATION_SUBRIP) }
+    var activeStreamSubtitleUrl by remember(currentItem.uri) { mutableStateOf<String?>(null) }
+    var isLoadingRemoteSub by remember(currentItem.uri) { mutableStateOf(false) }
+    var subtitlesExplicitlyOff by remember(currentItem.uri) { mutableStateOf(false) }
+    var userTouchedSubtitle by remember(currentItem.uri) { mutableStateOf(false) }
 
     // Playback telemetry state
     var isPlaying by remember { mutableStateOf(true) }
@@ -207,6 +243,7 @@ fun MediaPlayerOverlay(
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
+    var showDecoderSheet by remember { mutableStateOf(false) }
 
     val mediaDataSourceFactory = remember(context) {
         DefaultDataSource.Factory(context, CryndalHttpDataSource.Factory())
@@ -215,13 +252,34 @@ fun MediaPlayerOverlay(
         DefaultMediaSourceFactory(mediaDataSourceFactory)
     }
 
-    val exoPlayer = remember(mediaSourceFactory) {
-        ExoPlayer.Builder(context)
+    val exoPlayer = remember(mediaSourceFactory, activeDecoderMode) {
+        val currentSpeed = playbackSpeed
+        val currentRepeat = repeatMode
+        val currentMuted = isMuted
+        val renderersFactory = DecoderFactory.buildRenderersFactory(context, activeDecoderMode)
+        ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .build().apply {
                 playWhenReady = true
+                repeatMode = currentRepeat
+                volume = if (currentMuted) 0f else 1f
+                setPlaybackSpeed(currentSpeed)
             }
+    }
+
+    fun switchDecoderMode(next: DecoderMode, autoFallback: Boolean = false) {
+        if (next == activeDecoderMode) return
+        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (pos > 0L) pendingResumePosition = pos
+        activeDecoderMode = next
+        if (!autoFallback) {
+            onChangeDecoderMode(next)
+            hudMessage = "Decoder: ${next.shortLabel}"
+        } else {
+            hudMessage = "Switched to SW decoder"
+        }
+        hudLevel = -1f
     }
 
     val activeQualityOpt = currentItem.qualityOptions.getOrNull(selectedQualityIndex)
@@ -242,16 +300,65 @@ fun MediaPlayerOverlay(
         }
     }
 
-    // External Subtitle File Picker
+    // External Subtitle File Picker (caches to clean UTF-8 .srt / .ass for guaranteed rendering)
     val pickExternalSubtitleLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
+            val rawName = queryDisplayName(context, uri, "Subtitle.srt")
+            userTouchedSubtitle = true
+            isLoadingRemoteSub = true
+            coroutineScope.launch {
+                val cached = withContext(Dispatchers.IO) {
+                    SubtitleHelper.cacheLocalSubtitleForPlayer(context, uri, rawName)
+                }
+                isLoadingRemoteSub = false
+                if (cached != null) {
+                    pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    externalSubtitleUri = cached.first
+                    externalSubtitleMime = cached.second
+                    externalSubtitleName = rawName
+                    activeStreamSubtitleUrl = null
+                    subtitlesExplicitlyOff = false
+                    hudMessage = "Subtitle loaded"
+                } else {
+                    hudMessage = "Unsupported subtitle file"
+                }
+                hudLevel = -1f
+            }
+        }
+    }
+
+    // Auto-discover sidecar or saved subtitle for downloaded & local videos
+    LaunchedEffect(currentItem.uri, currentItem.subtitleUri, currentItem.localFileName) {
+        if (userTouchedSubtitle) return@LaunchedEffect
+        val isHttpStream = currentItem.uri.startsWith("http://", ignoreCase = true) ||
+            currentItem.uri.startsWith("https://", ignoreCase = true)
+        val savedSub = currentItem.subtitleUri
+        if (savedSub.isEmpty() && isHttpStream) return@LaunchedEffect
+
+        val autoLoaded = withContext(Dispatchers.IO) {
+            if (savedSub.isNotEmpty()) {
+                val subUri = Uri.parse(savedSub)
+                val name = currentItem.subtitleName.ifEmpty { "Subtitle.srt" }
+                val cached = SubtitleHelper.cacheLocalSubtitleForPlayer(context, subUri, name)
+                cached?.let { Triple(it.first, it.second, name) }
+            } else {
+                val found = SubtitleHelper.findSidecarSubtitle(
+                    context,
+                    Uri.parse(currentItem.uri),
+                    currentItem.localFileName.ifEmpty { currentItem.title }
+                ) ?: return@withContext null
+                val cached = SubtitleHelper.cacheLocalSubtitleForPlayer(context, found.first, found.second)
+                cached?.let { Triple(it.first, it.second, found.second) }
+            }
+        }
+        if (autoLoaded != null && !userTouchedSubtitle && externalSubtitleUri == null) {
             pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
-            externalSubtitleUri = uri
-            externalSubtitleName = queryDisplayName(context, uri, "Subtitle")
-            hudMessage = "Loaded Subtitle File"
-            hudLevel = -1f
+            externalSubtitleUri = autoLoaded.first
+            externalSubtitleMime = autoLoaded.second
+            externalSubtitleName = autoLoaded.third
+            subtitlesExplicitlyOff = false
         }
     }
 
@@ -275,9 +382,14 @@ fun MediaPlayerOverlay(
         hudLevel = -1f
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(exoPlayer) {
         onDispose {
             exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
             if (activity != null) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 val lp = activity.window.attributes
@@ -293,55 +405,62 @@ fun MediaPlayerOverlay(
         }
     }
 
-    // Build and prepare MediaSource (supports adaptive YouTube MergingMediaSource + external audio + external subtitles)
+    // Build and prepare MediaSource (supports adaptive YouTube MergingMediaSource + external audio + SingleSampleMediaSource subtitles)
     LaunchedEffect(
+        exoPlayer,
         effectiveVideoUri,
         effectiveAudioUri,
         externalAudioUri,
         externalSubtitleUri,
+        externalSubtitleMime,
         reloadNonce
     ) {
         isBuffering = true
         playbackEnded = false
         playerErrorMsg = null
 
-        val subConfigs = externalSubtitleUri?.let { subUri ->
-            val name = externalSubtitleName ?: ""
-            val mime = if (name.endsWith(".vtt", ignoreCase = true)) {
-                MimeTypes.TEXT_VTT
-            } else {
-                MimeTypes.APPLICATION_SUBRIP
-            }
-            listOf(
-                MediaItem.SubtitleConfiguration.Builder(subUri)
-                    .setMimeType(mime)
-                    .setLanguage("en")
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    .build()
-            )
-        } ?: emptyList()
-
         val baseMediaItem = MediaItem.Builder()
             .setUri(Uri.parse(effectiveVideoUri))
-            .setSubtitleConfigurations(subConfigs)
             .build()
-
         val videoMediaSource = mediaSourceFactory.createMediaSource(baseMediaItem)
-        val finalSource = when {
+
+        val sources = ArrayList<MediaSource>(3)
+        sources.add(videoMediaSource)
+        when {
             externalAudioUri != null -> {
-                val extAudioItem = MediaItem.fromUri(externalAudioUri!!)
-                val extAudioSource = mediaSourceFactory.createMediaSource(extAudioItem)
-                MergingMediaSource(true, true, videoMediaSource, extAudioSource)
+                sources.add(mediaSourceFactory.createMediaSource(MediaItem.fromUri(externalAudioUri!!)))
             }
             effectiveAudioUri.isNotEmpty() -> {
-                val audioItem = MediaItem.fromUri(Uri.parse(effectiveAudioUri))
-                val audioSource = mediaSourceFactory.createMediaSource(audioItem)
-                MergingMediaSource(true, true, videoMediaSource, audioSource)
+                sources.add(mediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(effectiveAudioUri))))
             }
-            else -> videoMediaSource
+        }
+        externalSubtitleUri?.let { subUri ->
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
+                .setMimeType(externalSubtitleMime)
+                .setLanguage("en")
+                .setLabel(externalSubtitleName ?: "Subtitle")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            sources.add(
+                SingleSampleMediaSource.Factory(mediaDataSourceFactory)
+                    .createMediaSource(subConfig, C.TIME_UNSET)
+            )
+        }
+
+        val finalSource = if (sources.size == 1) {
+            sources[0]
+        } else {
+            MergingMediaSource(true, true, *sources.toTypedArray())
         }
 
         exoPlayer.setMediaSource(finalSource)
+        if (externalSubtitleUri != null && !subtitlesExplicitlyOff) {
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setSelectUndeterminedTextLanguage(true)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
+        }
         if (pendingResumePosition > 0L) {
             exoPlayer.seekTo(pendingResumePosition)
             pendingResumePosition = 0L
@@ -350,19 +469,30 @@ fun MediaPlayerOverlay(
         exoPlayer.playWhenReady = true
     }
 
-    LaunchedEffect(playbackSpeed) {
+    LaunchedEffect(exoPlayer, playbackSpeed) {
         exoPlayer.setPlaybackSpeed(playbackSpeed)
     }
 
-    LaunchedEffect(repeatMode) {
+    LaunchedEffect(exoPlayer, repeatMode) {
         exoPlayer.repeatMode = repeatMode
     }
 
-    LaunchedEffect(isMuted) {
+    LaunchedEffect(exoPlayer, isMuted) {
         exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
-    DisposableEffect(exoPlayer, currentItem.uri, currentItem.qualityOptions) {
+    DisposableEffect(exoPlayer, currentItem.uri, currentItem.qualityOptions, activeDecoderMode, autoSwFallbackDone) {
+        val analyticsListener = object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                activeCodecName = decoderName
+                activeCodecIsSoftware = DecoderFactory.isSoftwareCodecName(decoderName)
+            }
+        }
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -370,10 +500,35 @@ fun MediaPlayerOverlay(
 
             override fun onTracksChanged(tracks: Tracks) {
                 currentTracks = tracks
+                if (externalSubtitleUri != null && !subtitlesExplicitlyOff) {
+                    val hasSelectedText = tracks.groups.any { g ->
+                        g.type == C.TRACK_TYPE_TEXT && (0 until g.length).any { g.isTrackSelected(it) }
+                    }
+                    if (!hasSelectedText) {
+                        val firstExtGroup = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT }
+                        if (firstExtGroup != null && firstExtGroup.length > 0 && firstExtGroup.isTrackSupported(0)) {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setSelectUndeterminedTextLanguage(true)
+                                .setOverrideForType(TrackSelectionOverride(firstExtGroup.mediaTrackGroup, 0))
+                                .build()
+                        }
+                    }
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
+                val isDecoderError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+                if (isDecoderError && !autoSwFallbackDone && activeDecoderMode != DecoderMode.SW) {
+                    autoSwFallbackDone = true
+                    switchDecoderMode(DecoderMode.SW, autoFallback = true)
+                    return
+                }
                 if (currentItem.qualityOptions.size > 1 && autoFallbackCount < currentItem.qualityOptions.lastIndex) {
                     autoFallbackCount++
                     val nextIdx = (selectedQualityIndex + 1) % currentItem.qualityOptions.size
@@ -400,8 +555,12 @@ fun MediaPlayerOverlay(
                 }
             }
         }
+        exoPlayer.addAnalyticsListener(analyticsListener)
         exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener) }
+        onDispose {
+            exoPlayer.removeAnalyticsListener(analyticsListener)
+            exoPlayer.removeListener(listener)
+        }
     }
 
     // Position ticker + A-B loop enforcement (skip UI state ticks when controls are hidden)
@@ -433,11 +592,12 @@ fun MediaPlayerOverlay(
         showAudioTrackSheet,
         showSubtitleSheet,
         showQualitySheet,
-        showQueueSheet
+        showQueueSheet,
+        showDecoderSheet
     ) {
         if (controlsVisible && isPlaying && !audioStudioMode &&
             !showSpeedMenu && !showSleepMenu && !showAudioTrackSheet &&
-            !showSubtitleSheet && !showQualitySheet && !showQueueSheet
+            !showSubtitleSheet && !showQualitySheet && !showQueueSheet && !showDecoderSheet
         ) {
             delay(3800L)
             controlsVisible = false
@@ -528,6 +688,7 @@ fun MediaPlayerOverlay(
             showSubtitleSheet -> showSubtitleSheet = false
             showQualitySheet -> showQualitySheet = false
             showQueueSheet -> showQueueSheet = false
+            showDecoderSheet -> showDecoderSheet = false
             else -> onClose()
         }
     }
@@ -535,7 +696,8 @@ fun MediaPlayerOverlay(
     val audioTracks = remember(currentTracks) { extractTrackChoices(currentTracks, C.TRACK_TYPE_AUDIO) }
     val subtitleTracks = remember(currentTracks) { extractTrackChoices(currentTracks, C.TRACK_TYPE_TEXT) }
     val isAudioDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
-    val isSubtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+    val isSubtitlesDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT) || subtitlesExplicitlyOff
+    val hasActiveSubtitle = !isSubtitlesDisabled && (subtitleTracks.any { it.isSelected } || externalSubtitleUri != null)
 
     Box(
         modifier = Modifier
@@ -711,7 +873,9 @@ fun MediaPlayerOverlay(
             ) {
                 PlayerVideoSurface(
                     exoPlayer = exoPlayer,
-                    resizeMode = resizeMode
+                    resizeMode = resizeMode,
+                    textScale = localSubtitleScale,
+                    backgroundEnabled = localSubtitleBg
                 )
 
                 if (isBuffering && playerErrorMsg == null) {
@@ -946,7 +1110,40 @@ fun MediaPlayerOverlay(
                                     }
                                 }
 
-                                // Top Action Cluster
+                                // Top Action Cluster: compact HW/SW chip + Audio + CC + Rotate + Lock
+                                val badgeLabel = when (activeDecoderMode) {
+                                    DecoderMode.SW -> "SW"
+                                    DecoderMode.HW -> "HW"
+                                    DecoderMode.AUTO -> if (activeCodecName.isNotEmpty() && activeCodecIsSoftware) "SW" else "HW+"
+                                }
+                                val badgeColor = when {
+                                    activeDecoderMode == DecoderMode.SW || (activeCodecName.isNotEmpty() && activeCodecIsSoftware) -> SkybleColors.Amber
+                                    activeDecoderMode == DecoderMode.HW -> SkybleColors.Emerald
+                                    else -> Color.White
+                                }
+                                val badgeBg = when {
+                                    activeDecoderMode == DecoderMode.SW || (activeCodecName.isNotEmpty() && activeCodecIsSoftware) -> SkybleColors.Amber.copy(alpha = 0.2f)
+                                    activeDecoderMode == DecoderMode.HW -> SkybleColors.EmeraldSoft
+                                    else -> Color(0x33FFFFFF)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(badgeBg)
+                                        .border(1.dp, badgeColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                        .clickable { showDecoderSheet = true }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("player_decoder_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = badgeLabel,
+                                        color = badgeColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
                                 IconButton(
                                     onClick = { showAudioTrackSheet = true },
                                     modifier = Modifier.testTag("player_audio_tracks_button")
@@ -961,11 +1158,22 @@ fun MediaPlayerOverlay(
                                     onClick = { showSubtitleSheet = true },
                                     modifier = Modifier.testTag("player_subtitles_button")
                                 ) {
-                                    Icon(
-                                        imageVector = ImageVector.vectorResource(R.drawable.ic_subtitles),
-                                        contentDescription = "Subtitles",
-                                        tint = if (subtitleTracks.any { it.isSelected } && !isSubtitlesDisabled) SkybleColors.BrandGlow else Color.White
-                                    )
+                                    Box {
+                                        Icon(
+                                            imageVector = ImageVector.vectorResource(R.drawable.ic_subtitles),
+                                            contentDescription = "Subtitles",
+                                            tint = if (hasActiveSubtitle) SkybleColors.BrandGlow else Color.White
+                                        )
+                                        if (hasActiveSubtitle || currentItem.subtitleOptions.isNotEmpty()) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .align(Alignment.TopEnd)
+                                                    .clip(CircleShape)
+                                                    .background(if (hasActiveSubtitle) SkybleColors.Emerald else SkybleColors.Brand)
+                                            )
+                                        }
+                                    }
                                 }
                                 IconButton(
                                     onClick = {
@@ -992,32 +1200,6 @@ fun MediaPlayerOverlay(
                                         contentDescription = "Rotate Screen",
                                         tint = Color.White
                                     )
-                                }
-                                IconButton(onClick = { audioStudioMode = true }) {
-                                    Icon(
-                                        imageVector = ImageVector.vectorResource(R.drawable.ic_headphones),
-                                        contentDescription = "Audio Mode",
-                                        tint = Color.White
-                                    )
-                                }
-                                if (Build.VERSION.SDK_INT >= 26 && activity != null) {
-                                    IconButton(
-                                        onClick = {
-                                            try {
-                                                val params = PictureInPictureParams.Builder()
-                                                    .setAspectRatio(Rational(16, 9))
-                                                    .build()
-                                                activity.enterPictureInPictureMode(params)
-                                            } catch (_: Exception) {
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = ImageVector.vectorResource(R.drawable.ic_pip),
-                                            contentDescription = "Picture in Picture",
-                                            tint = Color.White
-                                        )
-                                    }
                                 }
                                 IconButton(onClick = { isLocked = true }) {
                                     Icon(
@@ -1058,33 +1240,49 @@ fun MediaPlayerOverlay(
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .size(66.dp)
+                                            .size(72.dp)
                                             .clip(CircleShape)
-                                            .background(SkybleColors.Brand)
-                                            .border(2.dp, Color(0x55FFFFFF), CircleShape)
-                                            .clickable {
-                                                if (playbackEnded) {
-                                                    exoPlayer.seekTo(0L)
-                                                    exoPlayer.play()
-                                                } else if (exoPlayer.isPlaying) {
-                                                    exoPlayer.pause()
-                                                } else {
-                                                    exoPlayer.play()
-                                                }
-                                            }
-                                            .testTag("player_play_pause"),
+                                            .background(
+                                                Brush.radialGradient(
+                                                    listOf(SkybleColors.Brand.copy(alpha = 0.42f), Color.Transparent)
+                                                )
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = when {
-                                                playbackEnded -> Icons.Default.Refresh
-                                                isPlaying -> ImageVector.vectorResource(R.drawable.ic_pause)
-                                                else -> Icons.Default.PlayArrow
-                                            },
-                                            contentDescription = if (isPlaying) "Pause" else "Play",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(36.dp)
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(64.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(SkybleColors.Brand, SkybleColors.BrandDeep)
+                                                    )
+                                                )
+                                                .border(1.5.dp, Color(0x66FFFFFF), CircleShape)
+                                                .clickable {
+                                                    if (playbackEnded) {
+                                                        exoPlayer.seekTo(0L)
+                                                        exoPlayer.play()
+                                                    } else if (exoPlayer.isPlaying) {
+                                                        exoPlayer.pause()
+                                                    } else {
+                                                        exoPlayer.play()
+                                                    }
+                                                }
+                                                .testTag("player_play_pause"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = when {
+                                                    playbackEnded -> Icons.Default.Refresh
+                                                    isPlaying -> ImageVector.vectorResource(R.drawable.ic_pause)
+                                                    else -> Icons.Default.PlayArrow
+                                                },
+                                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(36.dp)
+                                            )
+                                        }
                                     }
                                     IconButton(onClick = { seekRelative(10) }) {
                                         Icon(
@@ -1362,6 +1560,50 @@ fun MediaPlayerOverlay(
                                             }
                                         )
 
+                                        // Decoder Mode (HW / SW / AUTO)
+                                        PlayerPillChip(
+                                            icon = ImageVector.vectorResource(R.drawable.ic_bolt),
+                                            label = "Decoder: ${activeDecoderMode.shortLabel}",
+                                            active = activeDecoderMode == DecoderMode.SW,
+                                            onClick = { showDecoderSheet = true }
+                                        )
+
+                                        // Subtitles pill with count hint
+                                        PlayerPillChip(
+                                            icon = ImageVector.vectorResource(R.drawable.ic_subtitles),
+                                            label = when {
+                                                hasActiveSubtitle -> "CC On"
+                                                currentItem.subtitleOptions.isNotEmpty() -> "CC (${currentItem.subtitleOptions.size})"
+                                                else -> "CC"
+                                            },
+                                            active = hasActiveSubtitle,
+                                            onClick = { showSubtitleSheet = true }
+                                        )
+
+                                        // Audio Studio mode pill
+                                        PlayerPillChip(
+                                            icon = ImageVector.vectorResource(R.drawable.ic_headphones),
+                                            label = "Audio Mode",
+                                            onClick = { audioStudioMode = true }
+                                        )
+
+                                        // Picture-in-Picture pill (Android 8+)
+                                        if (Build.VERSION.SDK_INT >= 26 && activity != null) {
+                                            PlayerPillChip(
+                                                icon = ImageVector.vectorResource(R.drawable.ic_pip),
+                                                label = "PiP",
+                                                onClick = {
+                                                    try {
+                                                        val params = PictureInPictureParams.Builder()
+                                                            .setAspectRatio(Rational(16, 9))
+                                                            .build()
+                                                        activity.enterPictureInPictureMode(params)
+                                                    } catch (_: Exception) {
+                                                    }
+                                                }
+                                            )
+                                        }
+
                                         // Queue Sheet (if playlist has items)
                                         if (playlist.size > 1) {
                                             PlayerPillChip(
@@ -1442,17 +1684,52 @@ fun MediaPlayerOverlay(
         if (showSubtitleSheet) {
             SubtitleSelectionSheet(
                 tracks = subtitleTracks,
+                streamSubtitles = currentItem.subtitleOptions,
+                activeStreamSubtitleUrl = activeStreamSubtitleUrl,
+                isLoadingRemoteSub = isLoadingRemoteSub,
                 isSubtitlesDisabled = isSubtitlesDisabled,
                 externalSubtitleName = externalSubtitleName,
+                textScale = localSubtitleScale,
+                backgroundEnabled = localSubtitleBg,
                 onSelectTrack = { choice ->
+                    userTouchedSubtitle = true
+                    subtitlesExplicitlyOff = false
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setSelectUndeterminedTextLanguage(true)
                         .setOverrideForType(TrackSelectionOverride(choice.group, choice.trackIndex))
                         .build()
                     hudMessage = "Subtitle: ${choice.title}"
                     hudLevel = -1f
                 },
+                onSelectStreamSubtitle = { option ->
+                    userTouchedSubtitle = true
+                    isLoadingRemoteSub = true
+                    hudMessage = "Loading ${option.label}…"
+                    hudLevel = -1f
+                    coroutineScope.launch {
+                        val cached = withContext(Dispatchers.IO) {
+                            SubtitleHelper.cacheRemoteSubtitleForPlayer(context, option)
+                        }
+                        isLoadingRemoteSub = false
+                        if (cached != null) {
+                            pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            externalSubtitleUri = cached.first
+                            externalSubtitleMime = cached.second
+                            externalSubtitleName = "${option.label}.srt"
+                            activeStreamSubtitleUrl = option.url
+                            subtitlesExplicitlyOff = false
+                            hudMessage = "Subtitle: ${option.label}"
+                        } else {
+                            hudMessage = "Failed to load caption"
+                        }
+                        hudLevel = -1f
+                    }
+                },
                 onDisableSubtitles = {
+                    userTouchedSubtitle = true
+                    subtitlesExplicitlyOff = true
+                    activeStreamSubtitleUrl = null
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                         .build()
@@ -1461,15 +1738,38 @@ fun MediaPlayerOverlay(
                 },
                 onPickExternalSubtitle = {
                     pickExternalSubtitleLauncher.launch(
-                        arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
+                        arrayOf("application/x-subrip", "text/vtt", "text/x-ssa", "text/plain", "*/*")
                     )
                 },
                 onClearExternalSubtitle = {
+                    userTouchedSubtitle = true
                     pendingResumePosition = exoPlayer.currentPosition.coerceAtLeast(0L)
                     externalSubtitleUri = null
                     externalSubtitleName = null
+                    activeStreamSubtitleUrl = null
+                    subtitlesExplicitlyOff = true
+                    hudMessage = "Subtitle Removed"
+                    hudLevel = -1f
+                },
+                onSelectTextScale = { scale ->
+                    localSubtitleScale = scale
+                    onChangeSubtitleTextScale(scale)
+                },
+                onToggleBackground = { enabled ->
+                    localSubtitleBg = enabled
+                    onToggleSubtitleBackground(enabled)
                 },
                 onDismiss = { showSubtitleSheet = false }
+            )
+        }
+
+        if (showDecoderSheet) {
+            DecoderModeSheet(
+                currentMode = activeDecoderMode,
+                activeCodecName = activeCodecName,
+                activeIsSoftware = activeCodecIsSoftware,
+                onSelectMode = { mode -> switchDecoderMode(mode, autoFallback = false) },
+                onDismiss = { showDecoderSheet = false }
             )
         }
 
@@ -1509,7 +1809,9 @@ fun MediaPlayerOverlay(
 @Composable
 private fun PlayerVideoSurface(
     exoPlayer: ExoPlayer,
-    resizeMode: Int
+    resizeMode: Int,
+    textScale: Float,
+    backgroundEnabled: Boolean
 ) {
     AndroidView(
         factory = { ctx ->
@@ -1517,6 +1819,7 @@ private fun PlayerVideoSurface(
                 useController = false
                 player = exoPlayer
                 this.resizeMode = resizeMode
+                applySubtitleStyle(subtitleView, textScale, backgroundEnabled)
             }
         },
         update = { view ->
@@ -1526,9 +1829,43 @@ private fun PlayerVideoSurface(
             if (view.resizeMode != resizeMode) {
                 view.resizeMode = resizeMode
             }
+            applySubtitleStyle(view.subtitleView, textScale, backgroundEnabled)
         },
         modifier = Modifier.fillMaxSize()
     )
+}
+
+@OptIn(UnstableApi::class)
+private fun applySubtitleStyle(
+    subtitleView: SubtitleView?,
+    textScale: Float,
+    backgroundEnabled: Boolean
+) {
+    subtitleView ?: return
+    subtitleView.setApplyEmbeddedStyles(false)
+    subtitleView.setApplyEmbeddedFontSizes(false)
+    val bgColor = if (backgroundEnabled) {
+        android.graphics.Color.argb(175, 10, 12, 18)
+    } else {
+        android.graphics.Color.TRANSPARENT
+    }
+    val edgeType = if (backgroundEnabled) {
+        CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
+    } else {
+        CaptionStyleCompat.EDGE_TYPE_OUTLINE
+    }
+    subtitleView.setStyle(
+        CaptionStyleCompat(
+            android.graphics.Color.WHITE,
+            bgColor,
+            android.graphics.Color.TRANSPARENT,
+            edgeType,
+            android.graphics.Color.BLACK,
+            Typeface.DEFAULT_BOLD
+        )
+    )
+    subtitleView.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * textScale)
+    subtitleView.setBottomPaddingFraction(0.085f)
 }
 
 private fun extractTrackChoices(tracks: Tracks, trackType: Int): List<MediaTrackChoice> {

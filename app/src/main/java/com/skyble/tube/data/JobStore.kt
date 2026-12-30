@@ -155,6 +155,9 @@ class JobStore(ctx: Context?) {
                 put("isAudio", j.isAudio)
                 put("mimeType", j.mimeType)
                 put("sourceLabel", j.sourceLabel)
+                put("subtitleUri", j.subtitleUri)
+                put("subtitleName", j.subtitleName)
+                put("subtitleLang", j.subtitleLang)
             }
             arr.put(o)
         }
@@ -181,7 +184,10 @@ class JobStore(ctx: Context?) {
         thumbnailUrl = o.optString("thumbnailUrl", ""),
         isAudio = o.optBoolean("isAudio", false),
         mimeType = o.optString("mimeType", "video/mp4").ifEmpty { "video/mp4" },
-        sourceLabel = o.optString("sourceLabel", "")
+        sourceLabel = o.optString("sourceLabel", ""),
+        subtitleUri = o.optString("subtitleUri", ""),
+        subtitleName = o.optString("subtitleName", ""),
+        subtitleLang = o.optString("subtitleLang", "")
     )
 
     private fun indexOf(id: String): Int = jobs.indexOfFirst { it.id == id }

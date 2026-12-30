@@ -301,7 +301,8 @@ class SharePopupActivity : ComponentActivity() {
             title = res.title.ifBlank { "Cryndal Media" },
             videoId = res.videoId,
             thumbnailUrl = res.thumbnailUrl,
-            sourceLabel = res.source.displayName
+            sourceLabel = res.source.displayName,
+            subtitles = res.subtitles
         )
         val threads = SettingsStore.current().effectiveThreadCount
         Toast.makeText(
