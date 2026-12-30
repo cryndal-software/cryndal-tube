@@ -26,12 +26,13 @@ import java.util.Locale
 
 /**
  * Resolves streams (up to 4K video + 320 kbps audio) and performs in-app YouTube search
- * using NewPipeExtractor v0.26.5 backed by OkHttp 4.12 (HTTP/2 + CookieJar).
+ * using NewPipeExtractor v0.27.2 backed by OkHttp 5 (HTTP/2 + CookieJar).
  */
 object NpeResolver {
 
     private const val USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0"
+        "Mozilla/5.0 (Windows NT 10.0; rv:140.0) Gecko/20100101 Firefox/140.0"
+    private const val YT_CONSENT_COOKIE = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg"
 
     @Volatile
     var lastTitle: String = ""
@@ -60,10 +61,21 @@ object NpeResolver {
             val builder = okhttp3.Request.Builder()
                 .url(request.url())
                 .method(method, body)
-                .header("User-Agent", USER_AGENT)
                 .header("Accept-Language", "en-US,en;q=0.9")
 
-            for ((headerName, headerValues) in request.headers()) {
+            val reqHeaders = request.headers()
+            val hasCustomUa = reqHeaders.entries.any { (k, v) ->
+                k.equals("User-Agent", ignoreCase = true) && v.isNotEmpty()
+            }
+            if (!hasCustomUa) {
+                builder.header("User-Agent", USER_AGENT)
+            }
+            val hasCookie = reqHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }
+            if (!hasCookie && request.url().contains("youtube.com", ignoreCase = true)) {
+                builder.header("Cookie", YT_CONSENT_COOKIE)
+            }
+
+            for ((headerName, headerValues) in reqHeaders) {
                 if (headerName.equals("User-Agent", ignoreCase = true) && headerValues.isEmpty()) {
                     continue
                 }

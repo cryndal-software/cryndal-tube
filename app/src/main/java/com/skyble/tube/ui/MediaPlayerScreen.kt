@@ -111,7 +111,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
+import coil3.compose.AsyncImage
 import com.skyble.tube.R
 import com.skyble.tube.model.PlayerMediaItem
 import com.skyble.tube.player.CryndalHttpDataSource

@@ -45,24 +45,30 @@ object SocialExtractor {
             MediaSource.YOUTUBE -> {
                 val id = TubeResolver.videoId(rawUrl)
                 val npe = NpeResolver.resolve(id)
-                val vr = TubeResolver.resolve(id)
-                when {
-                    npe.options.isNotEmpty() && vr.options.isNotEmpty() -> {
-                        val merged = ArrayList<StreamOption>(npe.options.size + vr.options.size)
-                        val seen = HashSet<String>()
-                        for (opt in npe.options) {
-                            if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
+                val hasGoodVideo = npe.options.any { !it.isAudioOnly && (it.quality.contains("1080") || it.quality.contains("720") || it.quality.contains("1440") || it.quality.contains("2160")) }
+                val hasAudio = npe.options.any { it.isAudioOnly }
+                if (npe.options.isNotEmpty() && hasGoodVideo && hasAudio) {
+                    npe
+                } else {
+                    val vr = TubeResolver.resolve(id)
+                    when {
+                        npe.options.isNotEmpty() && vr.options.isNotEmpty() -> {
+                            val merged = ArrayList<StreamOption>(npe.options.size + vr.options.size)
+                            val seen = HashSet<String>()
+                            for (opt in npe.options) {
+                                if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
+                            }
+                            for (opt in vr.options) {
+                                if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
+                            }
+                            npe.copy(
+                                title = npe.title.ifBlank { vr.title },
+                                options = merged
+                            )
                         }
-                        for (opt in vr.options) {
-                            if (seen.add("${opt.isAudioOnly}:${opt.quality}")) merged.add(opt)
-                        }
-                        npe.copy(
-                            title = npe.title.ifBlank { vr.title },
-                            options = merged
-                        )
+                        npe.options.isNotEmpty() -> npe
+                        else -> vr
                     }
-                    npe.options.isNotEmpty() -> npe
-                    else -> vr
                 }
             }
             MediaSource.FACEBOOK -> resolveFacebook(rawUrl)

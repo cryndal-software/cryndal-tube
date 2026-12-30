@@ -428,6 +428,7 @@ object MuxerEngine {
             val client = queryParam(url, "c")?.uppercase(Locale.US) ?: ""
             return when (client) {
                 "ANDROID_VR" -> TubeResolver.VR_UA
+                "VISIONOS" -> TubeResolver.VISIONOS_UA
                 "ANDROID_TESTSUITE" -> TubeResolver.TS_UA
                 "ANDROID", "ANDROID_MUSIC" -> TubeResolver.ANDROID_UA
                 "IOS", "IOS_MUSIC" -> TubeResolver.IOS_UA

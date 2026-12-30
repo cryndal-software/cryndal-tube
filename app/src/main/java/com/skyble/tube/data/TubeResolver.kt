@@ -14,8 +14,8 @@ import java.util.Locale
 import java.util.regex.Pattern
 
 /**
- * Secondary YouTube InnerTube / Piped / Invidious resolver powered by OkHttp 4.12
- * used as fallback alongside NewPipeExtractor v0.26.5.
+ * Secondary YouTube InnerTube / Piped / Invidious resolver powered by OkHttp 5
+ * used as fallback alongside NewPipeExtractor v0.27.2.
  */
 object TubeResolver {
 
@@ -26,23 +26,31 @@ object TubeResolver {
     ).concatToString()
 
     const val ANDROID_UA =
-        "com.google.android.youtube/20.14.43 (Linux; U; Android 14) gzip"
+        "com.google.android.youtube/21.01.38 (Linux; U; Android 15) gzip"
     const val VR_UA =
-        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12; en_US; " +
+        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; en_US; " +
             "Quest 3 Build/SQ3A.220605.009.A1) gzip"
     const val TS_UA =
         "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
     const val IOS_UA =
-        "com.google.ios.youtube/20.11.6 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)"
+        "com.google.ios.youtube/21.01.0 (iPhone16,2; U; CPU iOS 18_4_0 like Mac OS X)"
+    const val VISIONOS_UA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
+            "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    private const val YT_CONSENT_COOKIE = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg"
 
     private val HOSTS = arrayOf(
         "https://api.piped.private.coffee",
+        "https://pipedapi.leptons.xyz",
+        "https://pipedapi.adminforge.de",
         "https://pipedapi.kavin.rocks",
         "https://pipedapi.drgns.space"
     )
 
     private val INV_HOSTS = arrayOf(
         "https://inv.nadeko.net",
+        "https://invidious.privacydev.net",
+        "https://invidious.flokinet.to",
         "https://invidious.f5.si",
         "https://yewtu.be"
     )
@@ -66,6 +74,9 @@ object TubeResolver {
     @Volatile
     private var visitorCache: String? = null
 
+    @Volatile
+    private var visitorCacheTimeMs: Long = 0L
+
     fun firstLink(raw: String?): String? {
         if (raw == null) return null
         val s = raw.trim()
@@ -77,8 +88,11 @@ object TubeResolver {
     fun friendlyError(): String {
         val npeErr = NpeResolver.lastError.lowercase(Locale.US)
         val e = lastError.lowercase(Locale.US)
-        if (e.contains("bot") || e.contains("sign in") || npeErr.contains("bot") || npeErr.contains("sign in")) {
-            return "YouTube requested a verification check. Try again shortly or switch networks."
+        if (e.contains("bot") || e.contains("sign in") || e.contains("captcha") ||
+            npeErr.contains("bot") || npeErr.contains("sign in") || npeErr.contains("captcha") ||
+            npeErr.contains("recaptcha")
+        ) {
+            return "YouTube blocked this request with a bot check (common on VPNs). Turn off VPN or switch networks and try again."
         }
         if (e.isEmpty() && npeErr.isEmpty()) return ""
         return "Could not extract playable streams for this video. Some age-restricted or DRM-protected videos are restricted."
@@ -114,7 +128,7 @@ object TubeResolver {
         if (id == null || id.length != 11) {
             return ResolutionResult("", out, source = MediaSource.YOUTUBE)
         }
-        val deadline = System.currentTimeMillis() + 14000
+        val deadline = System.currentTimeMillis() + 20_000L
         val thumb = "https://i.ytimg.com/vi/$id/hqdefault.jpg"
         val pageUrl = "https://www.youtube.com/watch?v=$id"
 
@@ -174,17 +188,18 @@ object TubeResolver {
 
     fun resolveAllCandidateLists(id: String?): List<List<StreamOption>> {
         if (id == null || id.length != 11) return emptyList()
-        val lists = ArrayList<List<StreamOption>>(4)
+        val lists = ArrayList<List<StreamOption>>(5)
         val vd = visitorData()
         val clients = arrayOf(
             arrayOf(vrClient(vd), "28", "1.65.10", VR_UA),
-            arrayOf(iosClient(vd), "5", "20.11.6", IOS_UA),
-            arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
-            arrayOf(androidClient(vd), "3", "20.14.43", ANDROID_UA)
+            arrayOf(visionOsClient(vd), "101", "1.02", VISIONOS_UA),
+            arrayOf(iosClient(vd), "5", "21.01.0", IOS_UA),
+            arrayOf(androidClient(vd), "3", "21.01.38", ANDROID_UA),
+            arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA)
         )
         for (c in clients) {
             try {
-                val got = player(id, c[0], c[1], c[2], c[3])
+                val got = player(id, c[0], c[1], c[2], c[3], vd)
                 if (got.isNotEmpty()) lists.add(got)
             } catch (_: Exception) {
             }
@@ -210,20 +225,27 @@ object TubeResolver {
     }
 
     private fun androidClient(visitor: String?): String =
-        "{\"clientName\":\"ANDROID\",\"clientVersion\":\"20.14.43\"," +
-            "\"androidSdkVersion\":34,\"osName\":\"Android\",\"osVersion\":\"14\"," +
+        "{\"clientName\":\"ANDROID\",\"clientVersion\":\"21.01.38\"," +
+            "\"androidSdkVersion\":35,\"osName\":\"Android\",\"osVersion\":\"15\"," +
             "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
             (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
     private fun vrClient(visitor: String?): String =
         "{\"clientName\":\"ANDROID_VR\",\"clientVersion\":\"1.65.10\"," +
             "\"deviceMake\":\"Oculus\",\"deviceModel\":\"Quest 3\"," +
-            "\"osName\":\"Android\",\"osVersion\":\"12\",\"androidSdkVersion\":32," +
+            "\"osName\":\"Android\",\"osVersion\":\"12L\",\"androidSdkVersion\":32," +
+            "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
+            (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
+
+    private fun visionOsClient(visitor: String?): String =
+        "{\"clientName\":\"VISIONOS\",\"clientVersion\":\"1.02\"," +
+            "\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\"," +
+            "\"osName\":\"visionOS\",\"osVersion\":\"2.3\"," +
             "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
             (if (visitor == null) "" else ",\"visitorData\":\"$visitor\"") + "}"
 
     private fun iosClient(visitor: String?): String =
-        "{\"clientName\":\"IOS\",\"clientVersion\":\"20.11.6\"," +
+        "{\"clientName\":\"IOS\",\"clientVersion\":\"21.01.0\"," +
             "\"deviceMake\":\"Apple\",\"deviceModel\":\"iPhone16,2\"," +
             "\"osName\":\"iPhone\",\"osVersion\":\"18.4.0.22E240\"," +
             "\"hl\":\"en\",\"gl\":\"${deviceCountry()}\",\"utcOffsetMinutes\":0" +
@@ -239,12 +261,13 @@ object TubeResolver {
         val vd = visitorData()
         val clients = arrayOf(
             arrayOf(vrClient(vd), "28", "1.65.10", VR_UA),
-            arrayOf(iosClient(vd), "5", "20.11.6", IOS_UA),
-            arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA),
-            arrayOf(androidClient(vd), "3", "20.14.43", ANDROID_UA)
+            arrayOf(visionOsClient(vd), "101", "1.02", VISIONOS_UA),
+            arrayOf(iosClient(vd), "5", "21.01.0", IOS_UA),
+            arrayOf(androidClient(vd), "3", "21.01.38", ANDROID_UA),
+            arrayOf(testsuiteClient(vd), "30", "1.9", TS_UA)
         )
         for (c in clients) {
-            val got = player(id, c[0], c[1], c[2], c[3])
+            val got = player(id, c[0], c[1], c[2], c[3], vd)
             if (got.isEmpty()) continue
             out.addAll(got)
             return true
@@ -253,25 +276,37 @@ object TubeResolver {
     }
 
     private fun visitorData(): String? {
-        visitorCache?.let { return if (it.isEmpty()) null else it }
-        visitorCache = ""
+        val now = System.currentTimeMillis()
+        val cached = visitorCache
+        if (cached != null) {
+            val ttl = if (cached.isEmpty()) 60_000L else 10 * 60_000L
+            if (now - visitorCacheTimeMs < ttl) {
+                return cached.ifEmpty { null }
+            }
+        }
+        visitorCacheTimeMs = now
         val resp = post(
             "https://www.youtube.com/youtubei/v1/visitor_id?key=$CLIENT_KEY",
             "{\"context\":{\"client\":${vrClient(null)}}}",
             VR_UA,
             "28",
-            "1.65.10"
-        ) ?: return null
+            "1.65.10",
+            null
+        )
+        if (resp == null) {
+            visitorCache = ""
+            return null
+        }
+        var found = ""
         try {
             val o = JSONObject(resp)
             val ctx = o.optJSONObject("responseContext")
-            var vd = ctx?.optString("visitorData", "") ?: ""
-            if (vd.isEmpty()) vd = o.optString("visitorData", "")
-            if (vd.isNotEmpty()) visitorCache = vd
+            found = ctx?.optString("visitorData", "") ?: ""
+            if (found.isEmpty()) found = o.optString("visitorData", "")
         } catch (_: Exception) {
         }
-        val cached = visitorCache
-        return if (cached.isNullOrEmpty()) null else cached
+        visitorCache = found
+        return found.ifEmpty { null }
     }
 
     private fun player(
@@ -279,7 +314,8 @@ object TubeResolver {
         clientJson: String,
         clientName: String,
         clientVersion: String,
-        ua: String
+        ua: String,
+        visitorId: String?
     ): List<StreamOption> {
         val found = ArrayList<StreamOption>()
         val body = "{\"context\":{\"client\":$clientJson" +
@@ -290,7 +326,8 @@ object TubeResolver {
             body,
             ua,
             clientName,
-            clientVersion
+            clientVersion,
+            visitorId
         ) ?: return found
 
         return try {
@@ -470,18 +507,24 @@ object TubeResolver {
         body: String,
         ua: String,
         clientName: String,
-        clientVersion: String
+        clientVersion: String,
+        visitorId: String?
     ): String? {
         return try {
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(url)
                 .post(body.toRequestBody(JSON_MEDIA))
                 .header("Content-Type", "application/json")
                 .header("User-Agent", ua)
                 .header("X-YouTube-Client-Name", clientName)
                 .header("X-YouTube-Client-Version", clientVersion)
-                .build()
-            NetClient.apiClient.newCall(req).execute().use { resp ->
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header("Cookie", YT_CONSENT_COOKIE)
+            if (!visitorId.isNullOrEmpty()) {
+                reqBuilder.header("X-Goog-Visitor-Id", visitorId)
+            }
+            NetClient.apiClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val str = resp.body?.string()
                 if (str.isNullOrEmpty()) null else str
