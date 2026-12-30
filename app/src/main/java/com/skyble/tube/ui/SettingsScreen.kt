@@ -346,7 +346,7 @@ fun SettingsScreen(
                     SettingsSectionCard(
                         icon = ImageVector.vectorResource(R.drawable.ic_subtitles),
                         title = "Player & Subtitles",
-                        subtitle = "Automatic SRT caption saving and hardware/software video decoding"
+                        subtitle = "Embedded MP4 captions and hardware/software video decoding"
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -354,13 +354,13 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Auto-Download Subtitles (.srt)",
+                                    text = "Embed Subtitles Inside Video",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = SkybleColors.Ink
                                 )
                                 Text(
-                                    text = "Save matching captions alongside every downloaded video when available",
+                                    text = "Embed matching captions inside downloaded MP4 videos (no separate .srt file)",
                                     fontSize = 11.sp,
                                     color = SkybleColors.Muted
                                 )
@@ -461,7 +461,7 @@ fun SettingsScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = "Powered by NewPipeExtractor & OkHttp for 4K video, auto-saved SRT subtitles, and 320 kbps audio downloads — plus a built-in HW/SW media player.",
+                                text = "Powered by NewPipeExtractor & OkHttp for 4K video, embedded MP4 subtitles, and 320 kbps audio downloads — plus a built-in HW/SW media player.",
                                 fontSize = 12.sp,
                                 color = SkybleColors.Muted
                             )

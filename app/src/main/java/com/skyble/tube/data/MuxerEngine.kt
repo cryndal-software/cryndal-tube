@@ -185,6 +185,7 @@ object MuxerEngine {
         var vf: File? = null
         var af: File? = null
         var mf: File? = null
+        var sf: File? = null
         try {
             val dir = tempDir(ctx)
 
@@ -339,31 +340,54 @@ object MuxerEngine {
             }
             if (task.cancelled) throw Exception("Cancelled")
 
+            var embeddedSub: SubtitleOption? = null
+            if (!finalIsWebM && SettingsStore.init(ctx).autoDownloadSubtitles && subtitles.isNotEmpty()) {
+                try {
+                    val bestSub = SubtitleHelper.pickBestSubtitle(subtitles)
+                    if (bestSub != null) {
+                        val baseBytes = mf.length()
+                        post(listener, baseBytes, baseBytes, "Embedding subtitle (${bestSub.label})", "", 1, 98)
+                        val srtText = SubtitleHelper.fetchAsSrt(bestSub.url, task)
+                        if (!srtText.isNullOrBlank() && !task.cancelled) {
+                            sf = File.createTempFile("tube-sub", ".mp4", dir)
+                            val ok = Mp4SubtitleMuxer.embedSrtIntoMp4(
+                                srcMp4 = mf,
+                                srtText = srtText,
+                                languageCode = bestSub.languageCode,
+                                outMp4 = sf
+                            )
+                            if (ok && sf.length() > mf.length()) {
+                                val oldMf = mf
+                                mf = sf
+                                sf = null
+                                delete(oldMf)
+                                embeddedSub = bestSub
+                            } else {
+                                delete(sf)
+                                sf = null
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    delete(sf)
+                    sf = null
+                }
+            }
+            if (task.cancelled) throw Exception("Cancelled")
+
             val bytes = mf.length()
             post(listener, bytes, bytes, "Saving file", "", 1, 99)
             val mime = if (finalIsWebM) "video/webm" else "video/mp4"
             val saved = publish(ctx, mf, finalName, mime)
             if (task.cancelled) throw Exception("Cancelled")
-            if (SettingsStore.init(ctx).autoDownloadSubtitles) {
-                try {
-                    val bestSub = SubtitleHelper.pickBestSubtitle(subtitles)
-                    if (bestSub != null) {
-                        post(listener, bytes, bytes, "Saving subtitle (${bestSub.label})", "", 1, 99)
-                        val srtText = SubtitleHelper.fetchAsSrt(bestSub.url, task)
-                        if (!srtText.isNullOrBlank()) {
-                            val subSaved = SubtitleHelper.publishSidecarSubtitle(ctx, finalName, srtText)
-                            if (subSaved != null) {
-                                mainHandler.post {
-                                    listener.onSubtitleSaved(
-                                        subSaved.first.toString(),
-                                        subSaved.second,
-                                        bestSub.languageCode
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } catch (_: Throwable) {
+            if (embeddedSub != null) {
+                val sub = embeddedSub
+                mainHandler.post {
+                    listener.onSubtitleSaved(
+                        "",
+                        "Embedded (${sub.label})",
+                        sub.languageCode
+                    )
                 }
             }
             finished(listener, saved, finalName, bytes)
@@ -373,6 +397,7 @@ object MuxerEngine {
             delete(vf)
             delete(af)
             delete(mf)
+            delete(sf)
         }
     }
 

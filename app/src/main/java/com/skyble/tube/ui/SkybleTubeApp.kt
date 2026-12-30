@@ -307,57 +307,11 @@ fun SkybleTubeApp(
         }
 
         state.startupUpdateOffer?.let { offer ->
-            AlertDialog(
-                onDismissRequest = onDismissStartupUpdate,
-                containerColor = SkybleColors.Surface,
-                titleContentColor = SkybleColors.Ink,
-                textContentColor = SkybleColors.Muted,
-                icon = {
-                    Icon(
-                        imageVector = ImageVector.vectorResource(R.drawable.ic_bolt),
-                        contentDescription = null,
-                        tint = SkybleColors.BrandGlow,
-                        modifier = Modifier.size(30.dp)
-                    )
-                },
-                title = {
-                    Text(
-                        text = "Update Available · v${offer.version}",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = SkybleColors.Ink
-                    )
-                },
-                text = {
-                    Text(
-                        text = "A newer release of Cryndal Tube is available (you have v${state.appVersion}). Download and install the latest build for improved speed and stream support.",
-                        fontSize = 13.sp,
-                        color = SkybleColors.Muted
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            AppUpdater.open(context, offer.apkUrl ?: AppUpdater.RELEASES)
-                            onDismissStartupUpdate()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = SkybleColors.Brand,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.testTag("startup_update_confirm")
-                    ) {
-                        Text("Update Now", fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    PillActionChip(
-                        text = "Later",
-                        backgroundColor = SkybleColors.SurfaceMuted,
-                        textColor = SkybleColors.Ink,
-                        modifier = Modifier.testTag("startup_update_dismiss"),
-                        onClick = onDismissStartupUpdate
-                    )
-                }
+            InAppUpdateDialog(
+                version = offer.version,
+                currentVersion = state.appVersion,
+                apkUrl = offer.apkUrl,
+                onDismiss = onDismissStartupUpdate
             )
         }
     }
@@ -422,7 +376,7 @@ private fun StudioTopBar(
                 }
             }
             Text(
-                text = "v$appVersion · 4K · Auto SRT · HW/SW Player",
+                text = "v$appVersion · 4K · Embedded CC · HW/SW",
                 fontSize = 11.sp,
                 color = SkybleColors.Muted,
                 maxLines = 1,
@@ -1191,7 +1145,7 @@ fun QualityPickerSheetContent(
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = "SRT Ready",
+                                text = "CC Embed",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = SkybleColors.Emerald,
@@ -1681,13 +1635,13 @@ private fun DoneJobCard(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (job.subtitleUri.isNotEmpty()) {
+                        if (job.subtitleName.isNotEmpty() || job.subtitleUri.isNotEmpty()) {
                             Surface(
                                 color = SkybleColors.EmeraldSoft,
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Text(
-                                    text = "SRT",
+                                    text = "CC",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = SkybleColors.Emerald,

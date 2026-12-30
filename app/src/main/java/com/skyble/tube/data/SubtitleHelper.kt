@@ -478,10 +478,11 @@ object SubtitleHelper {
                 trimmed.startsWith("<tt", ignoreCase = true) || nameHint.endsWith(".ttml", ignoreCase = true) ->
                     "ttml" to text
                 trimmed.startsWith("WEBVTT", ignoreCase = true) || nameHint.endsWith(".vtt", ignoreCase = true) ->
-                    "srt" to (normalizeToSrt(text) ?: text)
+                    "srt" to (normalizeToSrt(text) ?: return null)
                 else ->
-                    "srt" to (normalizeToSrt(text) ?: text)
+                    "srt" to (normalizeToSrt(text) ?: return null)
             }
+            if (ext == "srt" && !contentToWrite.contains("-->")) return null
             val outFile = File(cacheDir, "sub_$safeKey.$ext")
             outFile.writeText(contentToWrite, StandardCharsets.UTF_8)
             val mime = mimeForExtension(ext, contentToWrite)

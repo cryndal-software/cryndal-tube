@@ -114,7 +114,6 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
@@ -335,10 +334,14 @@ fun MediaPlayerOverlay(
         val isHttpStream = currentItem.uri.startsWith("http://", ignoreCase = true) ||
             currentItem.uri.startsWith("https://", ignoreCase = true)
         val savedSub = currentItem.subtitleUri
-        if (savedSub.isEmpty() && isHttpStream) return@LaunchedEffect
+        val savedSubIsExternalFile = savedSub.isNotEmpty() &&
+            !savedSub.endsWith(".mp4", ignoreCase = true) &&
+            !savedSub.endsWith(".webm", ignoreCase = true) &&
+            !savedSub.endsWith(".mkv", ignoreCase = true)
+        if (!savedSubIsExternalFile && isHttpStream) return@LaunchedEffect
 
         val autoLoaded = withContext(Dispatchers.IO) {
-            if (savedSub.isNotEmpty()) {
+            if (savedSubIsExternalFile) {
                 val subUri = Uri.parse(savedSub)
                 val name = currentItem.subtitleName.ifEmpty { "Subtitle.srt" }
                 val cached = SubtitleHelper.cacheLocalSubtitleForPlayer(context, subUri, name)
@@ -405,7 +408,7 @@ fun MediaPlayerOverlay(
         }
     }
 
-    // Build and prepare MediaSource (supports adaptive YouTube MergingMediaSource + external audio + SingleSampleMediaSource subtitles)
+    // Build and prepare MediaSource (uses native MediaItem subtitle transcoding for Media3 1.8.0+)
     LaunchedEffect(
         exoPlayer,
         effectiveVideoUri,
@@ -419,38 +422,34 @@ fun MediaPlayerOverlay(
         playbackEnded = false
         playerErrorMsg = null
 
+        val subConfigs = externalSubtitleUri?.let { subUri ->
+            listOf(
+                MediaItem.SubtitleConfiguration.Builder(subUri)
+                    .setMimeType(externalSubtitleMime)
+                    .setLanguage("en")
+                    .setLabel(externalSubtitleName ?: "Subtitle")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+            )
+        } ?: emptyList()
+
         val baseMediaItem = MediaItem.Builder()
             .setUri(Uri.parse(effectiveVideoUri))
+            .setSubtitleConfigurations(subConfigs)
             .build()
         val videoMediaSource = mediaSourceFactory.createMediaSource(baseMediaItem)
 
-        val sources = ArrayList<MediaSource>(3)
-        sources.add(videoMediaSource)
-        when {
-            externalAudioUri != null -> {
-                sources.add(mediaSourceFactory.createMediaSource(MediaItem.fromUri(externalAudioUri!!)))
-            }
-            effectiveAudioUri.isNotEmpty() -> {
-                sources.add(mediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(effectiveAudioUri))))
-            }
-        }
-        externalSubtitleUri?.let { subUri ->
-            val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
-                .setMimeType(externalSubtitleMime)
-                .setLanguage("en")
-                .setLabel(externalSubtitleName ?: "Subtitle")
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            sources.add(
-                SingleSampleMediaSource.Factory(mediaDataSourceFactory)
-                    .createMediaSource(subConfig, C.TIME_UNSET)
-            )
+        val separateAudioUri = when {
+            externalAudioUri != null -> externalAudioUri!!
+            effectiveAudioUri.isNotEmpty() -> Uri.parse(effectiveAudioUri)
+            else -> null
         }
 
-        val finalSource = if (sources.size == 1) {
-            sources[0]
+        val finalSource: MediaSource = if (separateAudioUri == null) {
+            videoMediaSource
         } else {
-            MergingMediaSource(true, true, *sources.toTypedArray())
+            val audioSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(separateAudioUri))
+            MergingMediaSource(false, false, videoMediaSource, audioSource)
         }
 
         exoPlayer.setMediaSource(finalSource)
@@ -527,6 +526,23 @@ fun MediaPlayerOverlay(
                 if (isDecoderError && !autoSwFallbackDone && activeDecoderMode != DecoderMode.SW) {
                     autoSwFallbackDone = true
                     switchDecoderMode(DecoderMode.SW, autoFallback = true)
+                    return
+                }
+                val isSubtitleOrRuntimeError = error.errorCode == PlaybackException.ERROR_CODE_UNSPECIFIED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+                if (externalSubtitleUri != null && isSubtitleOrRuntimeError) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    if (pos > 0L) pendingResumePosition = pos
+                    userTouchedSubtitle = true
+                    externalSubtitleUri = null
+                    externalSubtitleName = null
+                    activeStreamSubtitleUrl = null
+                    subtitlesExplicitlyOff = true
+                    hudMessage = "Subtitle skipped (unsupported format)"
+                    hudLevel = -1f
                     return
                 }
                 if (currentItem.qualityOptions.size > 1 && autoFallbackCount < currentItem.qualityOptions.lastIndex) {

@@ -46,12 +46,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.skyble.tube.data.AppUpdater
 import com.skyble.tube.data.DownloadCoordinator
 import com.skyble.tube.data.SettingsStore
 import com.skyble.tube.data.SocialExtractor
 import com.skyble.tube.data.TubeResolver
+import com.skyble.tube.data.UpdateCheckResult
 import com.skyble.tube.model.ResolutionResult
 import com.skyble.tube.model.StreamOption
+import com.skyble.tube.ui.InAppUpdateDialog
 import com.skyble.tube.ui.PillActionChip
 import com.skyble.tube.ui.QualityPickerSheetContent
 import com.skyble.tube.ui.theme.SkybleColors
@@ -68,6 +71,7 @@ class SharePopupActivity : ComponentActivity() {
     private var pendingOption: StreamOption? = null
     private var pendingResult: ResolutionResult? = null
     private var promptedNotification = false
+    private var updatePopupVisible = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -127,6 +131,22 @@ class SharePopupActivity : ComponentActivity() {
                 var error by remember { mutableStateOf<String?>(null) }
                 var resolved by remember { mutableStateOf<ResolutionResult?>(null) }
                 var audioFilter by remember { mutableStateOf(false) }
+                val currentVersion = remember { AppUpdater.currentVersion(applicationContext) }
+                var updateOffer by remember { mutableStateOf<UpdateCheckResult?>(null) }
+
+                LaunchedEffect(Unit) {
+                    val result = withContext(Dispatchers.IO) {
+                        try {
+                            AppUpdater.checkBlocking(currentVersion)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    if (result != null && !result.latestVersion.isNullOrBlank()) {
+                        updatePopupVisible = true
+                        updateOffer = result
+                    }
+                }
 
                 LaunchedEffect(sharedUrl) {
                     loading = true
@@ -261,6 +281,21 @@ class SharePopupActivity : ComponentActivity() {
                             }
                         }
                     }
+
+                    updateOffer?.let { offer ->
+                        val ver = offer.latestVersion
+                        if (!ver.isNullOrBlank()) {
+                            InAppUpdateDialog(
+                                version = ver,
+                                currentVersion = currentVersion,
+                                apkUrl = offer.apkUrl,
+                                onDismiss = {
+                                    updatePopupVisible = false
+                                    updateOffer = null
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -310,7 +345,9 @@ class SharePopupActivity : ComponentActivity() {
             if (threads > 1) "Download started · ${threads}x threads" else "Download started",
             Toast.LENGTH_SHORT
         ).show()
-        finish()
+        if (!updatePopupVisible) {
+            finish()
+        }
     }
 
     private fun extractUrl(intent: Intent?): String? {
