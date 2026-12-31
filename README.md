@@ -112,3 +112,7 @@ Supported incoming intents:
 Developed by **[Cryndal Software](https://cryndal.xyz)** · Repository: [cryndal-software/cryndal-tube](https://github.com/cryndal-software/cryndal-tube).
 
 Licensed under **GPL-3.0-or-later**. Uses [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (`GPL-3.0-or-later`), [OkHttp](https://square.github.io/okhttp/) (`Apache-2.0`), [AndroidX Media3](https://developer.android.com/media/media3) (`Apache-2.0`), [Coil](https://coil-kt.github.io/coil/) (`Apache-2.0`), and [Jsoup](https://jsoup.org/) (`MIT`). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full legal notices.
+
+## Brand & Trademarks
+
+Cryndal Software trademarks, logos, icons and brand assets are not covered by the GPL-3.0-or-later source code license. See the [Cryndal brand repository](https://github.com/cryndal-software/brand) for the brand guidelines and trademark policy.
